@@ -1,5 +1,7 @@
 #include "postgres_fe.h"
 
+#include "common/file_utils.h"
+
 #include "pg_tde_fe.h"
 #include "common/pg_tde_utils.h"
 #include "encryption/enc_aes.h"
@@ -10,6 +12,19 @@ pg_tde_fe_init(const char *kring_dir)
 {
 	AesInit();
 	pg_tde_set_data_dir(kring_dir);
+}
+
+/*
+ * Renames the file durably and exits on failure.
+ *
+ * The code shared with the backend can't call the frontend durable_rename()
+ * itself, as it sees the backend prototype from storage/fd.h.
+ */
+void
+pg_tde_fe_durable_rename(const char *oldfile, const char *newfile)
+{
+	if (durable_rename(oldfile, newfile) != 0)
+		exit(1);
 }
 
 #if PG_VERSION_NUM < 170000

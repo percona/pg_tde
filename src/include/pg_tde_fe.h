@@ -140,6 +140,7 @@ tde_fe_errhint(const char *fmt, ...)
 #define pg_read_barrier() NULL
 
 extern void pg_tde_fe_init(const char *kring_dir);
+extern void pg_tde_fe_durable_rename(const char *oldfile, const char *newfile);
 
 #endif							/* FRONTEND */
 

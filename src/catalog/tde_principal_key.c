@@ -780,26 +780,6 @@ pg_tde_delete_key(PG_FUNCTION_ARGS)
 	PG_RETURN_VOID();
 }
 
-#if PG_VERSION_NUM < 170000
-
-/* Backported from src/include/nodes/pg_list.h to support PostgreSQL 16 */
-#define foreach_ptr(type, var, lst) foreach_internal(type, *, var, lst, lfirst)
-#define foreach_int(var, lst)	foreach_internal(int, , var, lst, lfirst_int)
-#define foreach_oid(var, lst)	foreach_internal(Oid, , var, lst, lfirst_oid)
-#define foreach_xid(var, lst)	foreach_internal(TransactionId, , var, lst, lfirst_xid)
-
-#define foreach_internal(type, pointer, var, lst, func) \
-	for (type pointer var = 0, pointer var##__outerloop = (type pointer) 1; \
-		 var##__outerloop; \
-		 var##__outerloop = 0) \
-		for (ForEachState var##__state = {(lst), 0}; \
-			(var##__state.l != NIL && \
-			 var##__state.i < var##__state.l->length && \
-			(var = func(&var##__state.l->elements[var##__state.i]), true)); \
-			var##__state.i++)
-
-#endif
-
 /*
  * SQL interface to delete default principal key.
  *
@@ -1015,28 +995,18 @@ clean_fe_server_principal_key_cache(void)
 #endif							/* FRONTEND */
 
 /*
- * Get principal key form the keyring.
+ * Fetches the principal key described by the signed key info from its keyring
+ * and verifies the signature. Returns a palloc'd key.
  */
-static TDEPrincipalKey *
-get_principal_key_from_keyring(Oid dbOid)
+TDEPrincipalKey *
+pg_tde_load_principal_key(const TDESignedPrincipalKeyInfo *principalKeyInfo)
 {
-	TDESignedPrincipalKeyInfo *principalKeyInfo;
 	GenericKeyring *keyring;
 	KeyData    *key;
 	KeyringReturnCode keyring_ret;
 	TDEPrincipalKey *principalKey;
 
-	Assert(LWLockHeldByMeInMode(tde_lwlock_enc_keys(), LW_EXCLUSIVE));
-
-	if (dbOid == GLOBAL_DATA_TDE_OID)
-		principalKeyInfo = pg_tde_get_server_key_info();
-	else
-		principalKeyInfo = pg_tde_get_principal_key_info(dbOid);
-
-	if (principalKeyInfo == NULL)
-		return NULL;
-
-	keyring = GetKeyProviderByID(principalKeyInfo->data.keyringId, dbOid);
+	keyring = GetKeyProviderByID(principalKeyInfo->data.keyringId, principalKeyInfo->data.databaseId);
 	if (keyring == NULL)
 		ereport(ERROR,
 				errcode(ERRCODE_DATA_CORRUPTED),
@@ -1056,7 +1026,7 @@ get_principal_key_from_keyring(Oid dbOid)
 				errmsg("key \"%s\" not found in key provider \"%s\"",
 					   principalKeyInfo->data.name, keyring->provider_name));
 
-	if (!pg_tde_verify_principal_key_info(principalKeyInfo, key))
+	if (!pg_tde_verify_principal_key_info((TDESignedPrincipalKeyInfo *) principalKeyInfo, key))
 		ereport(ERROR,
 				errcode(ERRCODE_DATA_CORRUPTED),
 				errmsg("Failed to verify principal key header for key %s, incorrect principal key or corrupted key file",
@@ -1071,6 +1041,31 @@ get_principal_key_from_keyring(Oid dbOid)
 
 	pfree(key);
 	free_keyring(keyring);
+
+	return principalKey;
+}
+
+/*
+ * Get principal key form the keyring.
+ */
+static TDEPrincipalKey *
+get_principal_key_from_keyring(Oid dbOid)
+{
+	TDESignedPrincipalKeyInfo *principalKeyInfo;
+	TDEPrincipalKey *principalKey;
+
+	Assert(LWLockHeldByMeInMode(tde_lwlock_enc_keys(), LW_EXCLUSIVE));
+
+	if (dbOid == GLOBAL_DATA_TDE_OID)
+		principalKeyInfo = pg_tde_get_server_key_info();
+	else
+		principalKeyInfo = pg_tde_get_principal_key_info(dbOid);
+
+	if (principalKeyInfo == NULL)
+		return NULL;
+
+	principalKey = pg_tde_load_principal_key(principalKeyInfo);
+
 	pfree(principalKeyInfo);
 
 	return principalKey;
