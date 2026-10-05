@@ -524,6 +524,59 @@ pg_tde_wal_key_file_header_write(const char *filename,
 	return fd;
 }
 
+/*
+ * Reads one fixed size entry of a key file.
+ *
+ * Returns true if a complete entry was read, false at the end of the file.
+ * Read errors are always reported as ERROR. An incomplete entry at the end
+ * of the file, which can be the result of a failed write, is reported with
+ * partial_elevel and treated as end of file if that returns.
+ */
+static bool
+pg_tde_read_key_file_entry(int fd, void *entry, size_t entry_size, off_t *offset,
+						   const char *path, int partial_elevel)
+{
+	size_t		bytes_read = 0;
+
+	Assert(entry);
+	Assert(offset);
+
+	while (bytes_read < entry_size)
+	{
+		ssize_t		rc;
+
+		rc = pg_pread(fd, (char *) entry + bytes_read, entry_size - bytes_read,
+					  *offset + bytes_read);
+
+		if (rc < 0)
+			ereport(ERROR,
+					errcode_for_file_access(),
+					errmsg("could not read key file \"%s\": %m", path));
+
+		if (rc == 0)
+			break;
+
+		bytes_read += rc;
+	}
+
+	if (bytes_read == 0)
+		return false;
+
+	if (bytes_read != entry_size)
+	{
+		ereport(partial_elevel,
+				errcode(ERRCODE_DATA_CORRUPTED),
+				errmsg("key file \"%s\" has an incomplete entry at offset %lld",
+					   path, (long long) *offset),
+				errdetail("Read %zu of %zu bytes.", bytes_read, entry_size));
+		return false;
+	}
+
+	*offset += bytes_read;
+
+	return true;
+}
+
 static bool
 pg_tde_read_one_wal_key_file_entry(int fd,
 								   WalKeyFileEntry *entry,
