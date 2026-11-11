@@ -27,10 +27,8 @@ typedef struct
 KeyData *
 keyring_file_get_key(GenericKeyring *keyring, const char *key_name, KeyringReturnCode *return_code)
 {
-	KeyRecord	record;
-	int			fd = -1;
 	FileKeyring *file_keyring = (FileKeyring *) keyring;
-	off_t		bytes_read = 0;
+	int			fd;
 	off_t		curr_pos = 0;
 
 	*return_code = KEYRING_CODE_SUCCESS;
@@ -52,21 +50,20 @@ keyring_file_get_key(GenericKeyring *keyring, const char *key_name, KeyringRetur
 
 	while (true)
 	{
-		bytes_read = pg_pread(fd, &record, sizeof(record), curr_pos);
+		KeyRecord	record;
+		off_t		bytes_read = pg_pread(fd, &record, sizeof(record), curr_pos);
 
 		if (bytes_read < 0)
 		{
+			CloseTransientFile(fd);
 			*return_code = KEYRING_CODE_RESOURCE_NOT_AVAILABLE;
 			ereport(WARNING,
 					errcode_for_file_access(),
 					errmsg("could not read keyring file \"%s\": %m",
 						   file_keyring->file_name));
-			CloseTransientFile(fd);
 			return NULL;
 		}
-		curr_pos += bytes_read;
-
-		if (bytes_read == 0)
+		else if (bytes_read == 0)
 		{
 			/*
 			 * Empty keyring file is considered as a valid keyring file that
@@ -75,10 +72,10 @@ keyring_file_get_key(GenericKeyring *keyring, const char *key_name, KeyringRetur
 			CloseTransientFile(fd);
 			return NULL;
 		}
-		if (bytes_read != sizeof(record))
+		else if (bytes_read != sizeof(record))
 		{
-			CloseTransientFile(fd);
 			/* Corrupt file */
+			CloseTransientFile(fd);
 			*return_code = KEYRING_CODE_DATA_CORRUPTED;
 			ereport(WARNING,
 					errcode(ERRCODE_DATA_CORRUPTED),
@@ -88,6 +85,7 @@ keyring_file_get_key(GenericKeyring *keyring, const char *key_name, KeyringRetur
 							  (long long int) bytes_read, sizeof(record)));
 			return NULL;
 		}
+
 		if (strncmp(record.name, key_name, sizeof(record.name)) == 0)
 		{
 			KeyData    *key = palloc_object(KeyData);
@@ -96,24 +94,25 @@ keyring_file_get_key(GenericKeyring *keyring, const char *key_name, KeyringRetur
 			CloseTransientFile(fd);
 			return key;
 		}
+
+		curr_pos += bytes_read;
 	}
-	CloseTransientFile(fd);
-	return NULL;
 }
 
 void
 keyring_file_set_key(GenericKeyring *keyring, const char *key_name, const KeyData *key)
 {
-	KeyRecord	record = {0};
-	off_t		bytes_written = 0;
-	off_t		curr_pos = 0;
-	int			fd;
 	FileKeyring *file_keyring = (FileKeyring *) keyring;
+	KeyringReturnCode return_code;
+	KeyRecord	record = {0};
+	off_t		curr_pos;
+	off_t		bytes_written;
+	int			fd;
 	KeyData    *existing_key;
-	KeyringReturnCode return_code = KEYRING_CODE_SUCCESS;
 
 	Assert(key_name != NULL);
 	Assert(key != NULL);
+
 	/* See if the key with same name already exists */
 	existing_key = keyring_file_get_key(keyring, key_name, &return_code);
 	if (existing_key)
@@ -139,6 +138,7 @@ keyring_file_set_key(GenericKeyring *keyring, const char *key_name, const KeyDat
 				errcode_for_file_access(),
 				errmsg("Failed to open keyring file %s: %m", file_keyring->file_name));
 	}
+
 	/* Write key to the end of file */
 	curr_pos = lseek(fd, 0, SEEK_END);
 	if (curr_pos < 0)
@@ -157,6 +157,7 @@ keyring_file_set_key(GenericKeyring *keyring, const char *key_name, const KeyDat
 				errdetail("File size %lld is not a multiple of the key size %zu.",
 						  (long long) curr_pos, sizeof(record)));
 	}
+
 	bytes_written = pg_pwrite(fd, &record, sizeof(record), curr_pos);
 	if (bytes_written != sizeof(record))
 	{
@@ -173,6 +174,7 @@ keyring_file_set_key(GenericKeyring *keyring, const char *key_name, const KeyDat
 				errmsg("could not fsync file \"%s\": %m",
 					   file_keyring->file_name));
 	}
+
 	CloseTransientFile(fd);
 }
 
