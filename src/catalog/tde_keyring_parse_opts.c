@@ -97,34 +97,25 @@ static void json_kring_assign_scalar(JsonKeyringState *parse, JsonKeyringField f
 void
 ParseKeyringJSONOptions(ProviderType provider_type, GenericKeyring *out_opts, char *in_buf, int buf_len)
 {
+	JsonKeyringState parse = {
+		.provider_type = provider_type,
+		.provider_opts = out_opts,
+		.state = JK_EXPECT_TOP_LEVEL_OBJECT,
+	};
+	JsonSemAction sem = {
+		.semstate = &parse,
+		.object_start = json_kring_object_start,
+		.array_start = json_kring_array_start,
+		.object_field_start = json_kring_object_field_start,
+		.scalar = json_kring_scalar,
+	};
 	JsonLexContext *jlex;
-	JsonKeyringState parse = {0};
-	JsonSemAction sem;
 
-	/* Set up parsing context and initial semantic state */
-	parse.provider_type = provider_type;
-	parse.provider_opts = out_opts;
-	parse.state = JK_EXPECT_TOP_LEVEL_OBJECT;
 #if PG_VERSION_NUM >= 170000
 	jlex = makeJsonLexContextCstringLen(NULL, in_buf, buf_len, PG_UTF8, true);
 #else
 	jlex = makeJsonLexContextCstringLen(in_buf, buf_len, PG_UTF8, true);
 #endif
-
-	/*
-	 * Set up semantic actions. The function below will be called when the
-	 * parser reaches the appropriate state. See comments on the functions.
-	 */
-	sem.semstate = &parse;
-	sem.object_start = json_kring_object_start;
-	sem.object_end = NULL;
-	sem.array_start = json_kring_array_start;
-	sem.array_end = NULL;
-	sem.object_field_start = json_kring_object_field_start;
-	sem.object_field_end = NULL;
-	sem.array_element_start = NULL;
-	sem.array_element_end = NULL;
-	sem.scalar = json_kring_scalar;
 
 #ifndef FRONTEND
 	pg_parse_json_or_ereport(jlex, &sem);
