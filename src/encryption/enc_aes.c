@@ -354,22 +354,40 @@ AesCtrCtxFree(AesCtrCtx *ctx)
 }
 
 /*
- * CTR is symmetric, so this both encrypts and decrypts. Re-keying is not
- * needed, only the IV changes per call, which OpenSSL does without
- * allocating once the cipher data exists. in and out are either the same
- * buffer or disjoint.
+ * Start a stream with a new IV. Re-keying is not needed, only the IV
+ * changes, which OpenSSL does without allocating once the cipher data
+ * exists.
  */
 void
-AesCtrCrypt(AesCtrCtx *ctx, const unsigned char *iv, const unsigned char *in, unsigned char *out, size_t len)
+AesCtrStart(AesCtrCtx *ctx, const unsigned char *iv)
+{
+	if (EVP_CipherInit_ex(ctx->evp, NULL, NULL, NULL, iv, 1) == 0)
+		elog(PANIC, "AES-CTR operation failed: %s",
+			 ERR_error_string(ERR_get_error(), NULL));
+}
+
+/*
+ * The next len bytes of the stream, cut anywhere. CTR is symmetric, so this
+ * both encrypts and decrypts. in and out are either the same buffer or
+ * disjoint.
+ */
+void
+AesCtrUpdate(AesCtrCtx *ctx, const unsigned char *in, unsigned char *out, size_t len)
 {
 	int			out_len;
 
 	if (len > INT_MAX)
 		elog(PANIC, "AES-CTR length %zu exceeds INT_MAX", len);
 
-	if (EVP_CipherInit_ex(ctx->evp, NULL, NULL, NULL, iv, 1) == 0 ||
-		EVP_CipherUpdate(ctx->evp, out, &out_len, in, (int) len) == 0 ||
+	if (EVP_CipherUpdate(ctx->evp, out, &out_len, in, (int) len) == 0 ||
 		(size_t) out_len != len)
 		elog(PANIC, "AES-CTR operation failed: %s",
 			 ERR_error_string(ERR_get_error(), NULL));
+}
+
+void
+AesCtrCrypt(AesCtrCtx *ctx, const unsigned char *iv, const unsigned char *in, unsigned char *out, size_t len)
+{
+	AesCtrStart(ctx, iv);
+	AesCtrUpdate(ctx, in, out, len);
 }

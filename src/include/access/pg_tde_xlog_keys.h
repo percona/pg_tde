@@ -97,6 +97,12 @@ typedef struct WalRecordKey
 	InternalKey key;
 } WalRecordKey;
 
+/* record keys kept in shared memory, the newest ones */
+#define TDE_WAL_SHARED_RECORD_KEYS	16
+
+/* IV in the prefix of an encrypted record */
+#define TDE_WAL_RECORD_IV_LEN		12
+
 static inline uint32
 wal_record_key_id(const InternalKey *key)
 {
@@ -107,8 +113,8 @@ wal_record_key_id(const InternalKey *key)
 }
 
 extern void pg_tde_create_wal_record_key(int key_len);
-extern bool pg_tde_read_last_wal_record_key(WalRecordKey *out);
-extern bool pg_tde_find_wal_record_key(uint32 id, WalRecordKey *out);
+extern int	pg_tde_read_wal_record_keys(WalRecordKey *out, int max);
+extern int	pg_tde_find_wal_record_key(uint32 id, WalRecordKey *out);
 
 extern int	pg_tde_count_wal_ranges_in_file(void);
 extern void pg_tde_create_wal_range(WalEncryptionRange *range, WalEncryptionRangeType type, int key_len);

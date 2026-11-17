@@ -69,10 +69,24 @@ typedef struct EncryptionStateData
 	pg_atomic_uint32 enc_key_tli;
 	pg_atomic_uint64 enc_key_lsn;
 
-	/* the current record key, published by the postmaster */
-	slock_t		write_key_lock;
+	/*
+	 * The record keys of the key file, newest first, published by the
+	 * postmaster. With WAL encryption on the first one is the write key.
+	 * Readers find every key here that this server can have written with,
+	 * unless there are more than fit; only then they go to the file.
+	 */
+	slock_t		record_keys_lock;
 	bool		write_key_valid;
-	WalRecordKey write_key;
+	int			n_record_keys;
+	WalRecordKey record_keys[TDE_WAL_SHARED_RECORD_KEYS];
+
+	/*
+	 * IVs of record encryption: iv_base, random for every start of the
+	 * postmaster, with a value of iv_counter added that no other record of
+	 * this start gets. Divergent copies of a cluster draw their own bases.
+	 */
+	uint8		iv_base[TDE_WAL_RECORD_IV_LEN];
+	pg_atomic_uint64 iv_counter;
 } EncryptionStateData;
 
 static EncryptionStateData *EncryptionState = NULL;
@@ -109,21 +123,61 @@ TDEXLogGetWriteKey(WalRecordKey *out)
 {
 	bool		valid;
 
-	SpinLockAcquire(&EncryptionState->write_key_lock);
+	SpinLockAcquire(&EncryptionState->record_keys_lock);
 	valid = EncryptionState->write_key_valid;
 	if (valid)
-		*out = EncryptionState->write_key;
-	SpinLockRelease(&EncryptionState->write_key_lock);
+		*out = EncryptionState->record_keys[0];
+	SpinLockRelease(&EncryptionState->record_keys_lock);
 	return valid;
 }
 
-static void
-TDEXLogSetWriteKey(const WalRecordKey *key)
+/* Copy the record key with this id out of shared memory; false if none. */
+bool
+TDEXLogFindRecordKey(uint32 id, WalRecordKey *out)
 {
-	SpinLockAcquire(&EncryptionState->write_key_lock);
-	EncryptionState->write_key = *key;
-	EncryptionState->write_key_valid = true;
-	SpinLockRelease(&EncryptionState->write_key_lock);
+	bool		found = false;
+
+	SpinLockAcquire(&EncryptionState->record_keys_lock);
+	for (int i = 0; i < EncryptionState->n_record_keys; i++)
+	{
+		if (EncryptionState->record_keys[i].id == id)
+		{
+			*out = EncryptionState->record_keys[i];
+			found = true;
+			break;
+		}
+	}
+	SpinLockRelease(&EncryptionState->record_keys_lock);
+	return found;
+}
+
+static void
+TDEXLogSetRecordKeys(const WalRecordKey *keys, int nkeys, bool write_key_valid)
+{
+	Assert(nkeys <= TDE_WAL_SHARED_RECORD_KEYS);
+	Assert(!write_key_valid || nkeys > 0);
+
+	SpinLockAcquire(&EncryptionState->record_keys_lock);
+	memcpy(EncryptionState->record_keys, keys, nkeys * sizeof(WalRecordKey));
+	EncryptionState->n_record_keys = nkeys;
+	EncryptionState->write_key_valid = write_key_valid;
+	SpinLockRelease(&EncryptionState->record_keys_lock);
+}
+
+void
+TDEXLogGetRecordIVBase(unsigned char *iv_base)
+{
+	memcpy(iv_base, EncryptionState->iv_base, TDE_WAL_RECORD_IV_LEN);
+}
+
+/*
+ * Reserve n values to add to the IV base, and return the first of them.
+ * Nothing else gets them until the postmaster starts again, with a new base.
+ */
+uint64
+TDEXLogReserveRecordIVs(uint64 n)
+{
+	return pg_atomic_fetch_add_u64(&EncryptionState->iv_counter, n);
 }
 
 Size
@@ -150,8 +204,14 @@ TDEXLogSmgrShmemInit(void)
 
 		pg_atomic_init_u32(&EncryptionState->enc_key_tli, 0);
 		pg_atomic_init_u64(&EncryptionState->enc_key_lsn, 0);
-		SpinLockInit(&EncryptionState->write_key_lock);
+		SpinLockInit(&EncryptionState->record_keys_lock);
 		EncryptionState->write_key_valid = false;
+		EncryptionState->n_record_keys = 0;
+
+		if (!pg_strong_random(EncryptionState->iv_base, TDE_WAL_RECORD_IV_LEN))
+			ereport(ERROR,
+					errmsg("could not generate a WAL record IV base"));
+		pg_atomic_init_u64(&EncryptionState->iv_counter, 0);
 
 		/* keep the WAL key out of the swap */
 		if (mlock(EncryptionState, sizeof(EncryptionStateData)) == -1)
@@ -202,8 +262,8 @@ TDEXLogSmgrInit()
  * Sets up the write side at startup. Page-level encryption ended with
  * record-level encryption: if the last range still encrypts pages, close it
  * with an unencrypted range whose start the first write stamps. With
- * encrypt_xlog, make sure a record key exists and publish it for
- * process_init.
+ * encrypt_xlog, make sure a record key for the configured cipher exists.
+ * Publish the record keys for process_init and for readers.
  *
  * TODO: We don't need `key_len` when range is unencrypted. And don't have to
  * generate a key in that case (which we do now).
@@ -245,25 +305,35 @@ TDEXLogSmgrInitWrite(bool encrypt_xlog, int key_len)
 		}
 
 #ifndef FRONTEND
-		if (encrypt_xlog)
 		{
-			WalRecordKey rk;
+			WalRecordKey keys[TDE_WAL_SHARED_RECORD_KEYS];
+			int			nkeys;
 
-			bool		have_key = pg_tde_read_last_wal_record_key(&rk);
-			bool		cipher_changed = have_key && rk.key.key_len != key_len;
+			nkeys = pg_tde_read_wal_record_keys(keys, lengthof(keys));
 
-			/* pg_tde.cipher changed: new key, readers find the old one by id */
-			if (!have_key || cipher_changed)
+			if (encrypt_xlog)
 			{
-				explicit_bzero(&rk, sizeof(rk));
-				pg_tde_create_wal_record_key(key_len);
-				if (!pg_tde_read_last_wal_record_key(&rk))
-					elog(ERROR, "could not read back the WAL key just created");
-				if (cipher_changed)
-					ereport(LOG, errmsg("created a new WAL key for the configured cipher"));
+				bool		cipher_changed = nkeys > 0 && keys[0].key.key_len != key_len;
+
+				if (nkeys < 0)
+					ereport(ERROR,
+							errmsg("principal key not configured"),
+							errhint("Use pg_tde_set_server_key_using_global_key_provider() to configure one."));
+
+				/* pg_tde.cipher changed: new key, readers find the old one by id */
+				if (nkeys == 0 || cipher_changed)
+				{
+					pg_tde_create_wal_record_key(key_len);
+					nkeys = pg_tde_read_wal_record_keys(keys, lengthof(keys));
+					if (nkeys <= 0 || keys[0].key.key_len != key_len)
+						elog(ERROR, "could not read back the WAL key just created");
+					if (cipher_changed)
+						ereport(LOG, errmsg("created a new WAL key for the configured cipher"));
+				}
 			}
-			TDEXLogSetWriteKey(&rk);
-			explicit_bzero(&rk, sizeof(rk));
+
+			TDEXLogSetRecordKeys(keys, Max(nkeys, 0), encrypt_xlog);
+			explicit_bzero(keys, sizeof(keys));
 		}
 #endif
 	}
@@ -402,7 +472,7 @@ tde_ensure_xlog_key_location(WalLocation loc)
 }
 
 /*
- * Records are encrypted by the XLogRecordCrypt hook, pages go out as they
+ * Records are encrypted by the PerconaXLogRecordCrypt hook, pages go out as they
  * are.
  */
 static ssize_t

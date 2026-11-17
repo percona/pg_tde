@@ -16,6 +16,9 @@ extern void TDEXLogSmgrInitWrite(bool encrypt_xlog, int key_len);
 extern void TDEXLogSmgrInitWriteOldKeys(void);
 #ifndef FRONTEND
 extern bool TDEXLogGetWriteKey(WalRecordKey *out);
+extern bool TDEXLogFindRecordKey(uint32 id, WalRecordKey *out);
+extern void TDEXLogGetRecordIVBase(unsigned char *iv_base);
+extern uint64 TDEXLogReserveRecordIVs(uint64 n);
 #endif
 
 extern void TDEXLogCryptBuffer(const void *buf, void *out_buf, size_t count, off_t offset,

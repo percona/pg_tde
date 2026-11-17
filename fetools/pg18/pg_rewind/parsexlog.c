@@ -65,7 +65,7 @@ static void
 check_record_readable(XLogReaderState *xlogreader)
 {
 	if (XLogRecIsOpaqueEncrypted(xlogreader))
-		pg_fatal("WAL record at %X/%X is encrypted and pg_rewind has no WAL encryption hook",
+		pg_fatal("WAL record at %X/%X is encrypted and pg_rewind cannot decrypt it",
 				 LSN_FORMAT_ARGS(xlogreader->ReadRecPtr));
 }
 

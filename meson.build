@@ -399,6 +399,7 @@ tap_tests = [
   't/wal_encrypt.pl',
   't/wal_key_tli.pl',
   't/wal_record_crypt.pl',
+  't/wal_record_recovery.pl',
 ]
 
 testwrap = files('testwrap')

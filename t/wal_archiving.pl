@@ -206,7 +206,7 @@ $replica_plain->set_standby_mode;
 $replica_plain->start(fail_ok => 1);
 
 $replica_plain->wait_for_log(
-	qr/FATAL:  WAL record uses WAL key [0-9a-f]{8} which is not in "pg_tde\/wal_keys"/
+	qr/DETAIL:  WAL key [0-9a-f]{8} is not in "pg_tde\/wal_keys"/
 );
 ok(1, 'replica without the WAL key stops with a clear error');
 

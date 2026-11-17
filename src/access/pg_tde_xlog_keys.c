@@ -230,26 +230,25 @@ pg_tde_create_wal_record_key(int key_len)
 }
 
 /*
- * Scan the file for record keys, newest first. With id_match false the
- * newest one wins, otherwise the one whose id matches. False when none.
+ * Scan the file for record keys, newest first, and return how many were put
+ * into out, at most max. With id set only the key with that id counts.
+ * Returns -1 if the keys cannot be unwrapped for lack of the server key.
  */
-static bool
-pg_tde_scan_wal_record_keys(bool id_match, uint32 id, WalRecordKey *out)
+static int
+pg_tde_scan_wal_record_keys(const uint32 *id, WalRecordKey *out, int max)
 {
 	LWLock	   *lock_pk = tde_lwlock_enc_keys();
 	TDEPrincipalKey *principal_key;
 	int			fd;
 	off_t		read_pos;
-	bool		found = false;
+	int			found = 0;
 
 	LWLockAcquire(lock_pk, LW_SHARED);
 	principal_key = GetPrincipalKey(GLOBAL_DATA_TDE_OID, LW_SHARED);
 	if (principal_key == NULL)
 	{
 		LWLockRelease(lock_pk);
-		ereport(ERROR,
-				errmsg("principal key not configured"),
-				errhint("Use pg_tde_set_server_key_using_global_key_provider() to configure one."));
+		return -1;
 	}
 
 	fd = pg_tde_open_wal_key_file_read(get_wal_key_file_path(), true, &read_pos);
@@ -259,10 +258,10 @@ pg_tde_scan_wal_record_keys(bool id_match, uint32 id, WalRecordKey *out)
 		pfree(principal_key);
 #endif
 		LWLockRelease(lock_pk);
-		return false;
+		return 0;
 	}
 
-	for (int idx = pg_tde_wal_key_count(fd) - 1; idx >= 0 && !found; idx--)
+	for (int idx = pg_tde_wal_key_count(fd) - 1; idx >= 0 && found < max; idx--)
 	{
 		WalKeyFileEntry entry;
 		WalEncryptionRange *range;
@@ -270,13 +269,13 @@ pg_tde_scan_wal_record_keys(bool id_match, uint32 id, WalRecordKey *out)
 		pg_tde_read_one_wal_key_file_entry2(fd, idx, &entry);
 		if (entry.range_type != WAL_ENCRYPTION_RANGE_RECORD_KEY)
 			continue;
-		if (id_match && memcmp(entry.key_base_iv, &id, sizeof(id)) != 0)
+		if (id != NULL && memcmp(entry.key_base_iv, id, sizeof(*id)) != 0)
 			continue;
 
 		range = pg_tde_wal_range_from_entry(principal_key, &entry, false);
-		out->id = wal_record_key_id(&range->key);
-		out->key = range->key;
-		found = true;
+		out[found].id = wal_record_key_id(&range->key);
+		out[found].key = range->key;
+		found++;
 		explicit_bzero(range, sizeof(*range));
 		pfree(range);
 	}
@@ -290,16 +289,16 @@ pg_tde_scan_wal_record_keys(bool id_match, uint32 id, WalRecordKey *out)
 	return found;
 }
 
-bool
-pg_tde_read_last_wal_record_key(WalRecordKey *out)
+int
+pg_tde_read_wal_record_keys(WalRecordKey *out, int max)
 {
-	return pg_tde_scan_wal_record_keys(false, 0, out);
+	return pg_tde_scan_wal_record_keys(NULL, out, max);
 }
 
-bool
+int
 pg_tde_find_wal_record_key(uint32 id, WalRecordKey *out)
 {
-	return pg_tde_scan_wal_record_keys(true, id, out);
+	return pg_tde_scan_wal_record_keys(&id, out, 1);
 }
 
 static int

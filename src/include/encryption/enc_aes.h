@@ -17,14 +17,16 @@ extern void AesCtrEncryptedZeroBlocks(void *ctxPtr, const unsigned char *key, in
 
 /*
  * A scheduled AES-CTR key. AesCtrCtxNew allocates and may raise ERROR, so it
- * must not be called in a critical section. AesCtrCrypt neither allocates
- * (with OpenSSL's default provider) nor reports errors below PANIC once the
- * context exists, so it may run in a critical section.
+ * must not be called in a critical section. The others neither allocate
+ * (with OpenSSL's default provider) nor report errors below PANIC once the
+ * context exists, so they may run in a critical section.
  */
 typedef struct AesCtrCtx AesCtrCtx;
 
 extern AesCtrCtx *AesCtrCtxNew(const unsigned char *key, int key_len);
 extern void AesCtrCtxFree(AesCtrCtx *ctx);
+extern void AesCtrStart(AesCtrCtx *ctx, const unsigned char *iv);
+extern void AesCtrUpdate(AesCtrCtx *ctx, const unsigned char *in, unsigned char *out, size_t len);
 extern void AesCtrCrypt(AesCtrCtx *ctx, const unsigned char *iv, const unsigned char *in, unsigned char *out, size_t len);
 
 #endif							/* ENC_AES_H */

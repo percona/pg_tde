@@ -114,7 +114,7 @@ $stdout = $replica->safe_psql('postgres',
 is($stdout, '998|500497', 'can read from test_plain');
 
 $replica_nokey->wait_for_log(
-	qr/FATAL:  WAL record uses WAL key [0-9a-f]{8} which is not in "pg_tde\/wal_keys"/
+	qr/DETAIL:  WAL key [0-9a-f]{8} is not in "pg_tde\/wal_keys"/
 );
 ok(1, 'replica without the WAL key stops with a clear error');
 

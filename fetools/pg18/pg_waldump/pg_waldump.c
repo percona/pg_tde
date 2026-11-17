@@ -18,8 +18,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "access/percona_xlog_crypt.h"
 #include "access/transam.h"
-#include "access/xlog_crypt.h"
 #include "access/xlog_internal.h"
 #include "access/xlogreader.h"
 #include "access/xlogrecord.h"
@@ -590,8 +590,9 @@ XLogDumpDisplayRecord(XLogDumpConfig *config, XLogReaderState *record)
 
 	if (XLogRecIsOpaqueEncrypted(record))
 	{
-		printf("desc: ENCRYPTED (%u body bytes, no WAL encryption hook)\n",
-			   XLogRecGetTotalLen(record) - (uint32) SizeOfXLogRecord);
+		printf("desc: ENCRYPTED (%u body bytes, cannot decrypt)\n",
+			   XLogRecGetTotalLen(record) -
+			   (uint32) (SizeOfXLogRecord + SizeOfXLogRecordTrailer));
 		return;
 	}
 
@@ -605,12 +606,12 @@ XLogDumpDisplayRecord(XLogDumpConfig *config, XLogReaderState *record)
 	desc->rm_desc(&s, record);
 	printf("%s", s.data);
 
-	if (XLogRecWasEncrypted(record) && xlog_record_crypt != NULL &&
-		xlog_record_crypt->describe_last != NULL)
+	if (XLogRecWasEncrypted(record) && percona_xlog_record_crypt != NULL &&
+		percona_xlog_record_crypt->describe_last != NULL)
 	{
 		char		descbuf[128];
 
-		if (xlog_record_crypt->describe_last(descbuf, sizeof(descbuf)) > 0)
+		if (percona_xlog_record_crypt->describe_last(descbuf, sizeof(descbuf)) > 0)
 			printf(" enc: %s", descbuf);
 	}
 
@@ -840,7 +841,7 @@ main(int argc, char **argv)
 	uint32		xlogid;
 	uint32		xrecoff;
 	XLogReaderState *xlogreader_state;
-	uint64		opaque_skipped = 0;
+	uint64		opaque_records = 0;
 	XLogDumpPrivate private;
 	XLogDumpConfig config;
 	XLogStats	stats;
@@ -1331,10 +1332,9 @@ main(int argc, char **argv)
 			config.filter_by_xid != record->xl_xid)
 			continue;
 
-		/* an undecryptable record has no block references to match */
-		if (XLogRecIsOpaqueEncrypted(xlogreader_state) &&
-			(config.filter_by_extended || config.filter_by_fpw))
-			opaque_skipped++;
+		/* an encrypted record has no block references to look at */
+		if (XLogRecIsOpaqueEncrypted(xlogreader_state))
+			opaque_records++;
 
 		/* check for extended filtering */
 		if (config.filter_by_extended &&
@@ -1377,9 +1377,21 @@ main(int argc, char **argv)
 	if (config.stats == true && !config.quiet)
 		XLogDumpDisplayStats(&config, &stats);
 
-	if (opaque_skipped > 0)
-		pg_log_warning("skipped %" PRIu64 " encrypted records that cannot be matched against block filters",
-					   opaque_skipped);
+	if (opaque_records > 0)
+	{
+		if (config.filter_by_extended || config.filter_by_fpw)
+			pg_log_warning("skipped %" PRIu64 " encrypted records that cannot be matched against block filters",
+						   opaque_records);
+		else
+		{
+			if (config.stats == true && !config.quiet)
+				pg_log_warning("full-page images in %" PRIu64 " encrypted records are counted as record data",
+							   opaque_records);
+			if (config.save_fullpage_path != NULL)
+				pg_log_warning("full-page images in %" PRIu64 " encrypted records were not saved",
+							   opaque_records);
+		}
+	}
 
 	if (time_to_stop)
 		exit(0);
