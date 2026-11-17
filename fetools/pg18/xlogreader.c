@@ -30,18 +30,20 @@
 #include "access/xlogreader.h"
 #include "access/xlogrecord.h"
 #include "access/xlog_smgr.h"
+#include "access/xlog_crypt.h"
 #include "catalog/pg_control.h"
 #include "common/pg_lzcompress.h"
 #include "replication/origin.h"
 
 #ifndef FRONTEND
+#include "miscadmin.h"
 #include "pgstat.h"
 #include "storage/bufmgr.h"
 #else
 #include "common/logging.h"
 #endif
 
-static void report_invalid_record(XLogReaderState *state, const char *fmt, ...)
+static void report_invalid_record(XLogReaderState *state, const char *fmt,...)
 			pg_attribute_printf(2, 3);
 static void allocate_recordbuf(XLogReaderState *state, uint32 reclength);
 static int	ReadPageInternal(XLogReaderState *state, XLogRecPtr pageptr,
@@ -52,6 +54,8 @@ static bool ValidXLogRecordHeader(XLogReaderState *state, XLogRecPtr RecPtr,
 								  XLogRecPtr PrevRecPtr, XLogRecord *record, bool randAccess);
 static bool ValidXLogRecord(XLogReaderState *state, XLogRecord *record,
 							XLogRecPtr recptr);
+static bool XLogDecryptRecord(XLogReaderState *state, XLogRecord **recordp,
+							  XLogRecPtr RecPtr, bool assembled);
 static void ResetDecoder(XLogReaderState *state);
 static void WALOpenSegmentInit(WALOpenSegment *seg, WALSegmentContext *segcxt,
 							   int segsize, const char *waldir);
@@ -81,11 +85,44 @@ SetXLogSmgr(const XLogSmgr *xlsmgr)
 }
 
 /*
+ * Record-level encryption hook, NULL unless an extension registered one.
+ * Lives here next to xlog_smgr for the same reason: frontend tools link
+ * xlogreader.c and need it too.
+ */
+const XLogRecordCrypt *xlog_record_crypt = NULL;
+
+void
+SetXLogRecordCrypt(const XLogRecordCrypt *xlcrypt)
+{
+#ifndef FRONTEND
+	if (!process_shared_preload_libraries_in_progress)
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("WAL encryption hooks can only be registered from shared_preload_libraries")));
+	if (xlog_record_crypt != NULL && xlcrypt != NULL && xlcrypt != xlog_record_crypt)
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("a WAL encryption hook is already registered")));
+#endif
+	if (xlcrypt != NULL && xlcrypt->max_overhead > XLogRecordCryptMaxOverhead)
+	{
+#ifndef FRONTEND
+		elog(ERROR, "WAL encryption hook declares a %zu byte overhead, at most %d allowed",
+			 xlcrypt->max_overhead, XLogRecordCryptMaxOverhead);
+#else
+		pg_fatal("WAL encryption hook declares a %zu byte overhead, at most %d allowed",
+				 xlcrypt->max_overhead, XLogRecordCryptMaxOverhead);
+#endif
+	}
+	xlog_record_crypt = xlcrypt;
+}
+
+/*
  * Construct a string in state->errormsg_buf explaining what's wrong with
  * the current record being read.
  */
 static void
-report_invalid_record(XLogReaderState *state, const char *fmt, ...)
+report_invalid_record(XLogReaderState *state, const char *fmt,...)
 {
 	va_list		args;
 
@@ -544,6 +581,94 @@ XLogReadRecordAlloc(XLogReaderState *state, size_t xl_tot_len, bool allow_oversi
 	return NULL;
 }
 
+/*
+ * Decrypt an XLR_ENCRYPTED record. The CRC has been verified over the
+ * on-disk bytes already. A single-page record is decrypted from the page
+ * cache in readBuf into readRecordBuf, leaving readBuf untouched; a record
+ * assembled from several pages already lives in readRecordBuf and is
+ * decrypted in place. On success *recordp points to the plaintext record,
+ * which is shrunk to its plaintext length with the bit cleared, so decoding
+ * and every consumer see a normal record; NextRecPtr was computed from the
+ * on-disk length before this and is unaffected.
+ *
+ * In a backend, a record that cannot be decrypted, for lack of a hook or
+ * because the hook rejects it, raises an ERROR rather than being reported
+ * as invalid: its CRC matched, so it is valid WAL, and treating it as the
+ * end of WAL would silently discard everything after it. In the startup
+ * process the ERROR becomes FATAL. A frontend program without a hook marks
+ * the record opaque instead, so tools can still show the header.
+ *
+ * Decryption happens when a record is decoded, which with recovery_prefetch
+ * is up to wal_decode_buffer_size ahead of replay. A backend error here is
+ * therefore raised before replay reaches the record; a hook must not depend
+ * on the redo of earlier records to decrypt a later one, and a recovery
+ * target just before an undecryptable record needs recovery_prefetch = off.
+ */
+static bool
+XLogDecryptRecord(XLogReaderState *state, XLogRecord **recordp,
+				  XLogRecPtr RecPtr, bool assembled)
+{
+	XLogRecord *record = *recordp;
+	size_t		body_len = record->xl_tot_len - SizeOfXLogRecord;
+	size_t		plain_len = 0;
+	const char *body = (const char *) record + SizeOfXLogRecord;
+	char	   *out;
+
+	if (xlog_record_crypt == NULL)
+	{
+#ifndef FRONTEND
+		ereport(ERROR,
+				(errcode(ERRCODE_DATA_CORRUPTED),
+				 errmsg("WAL record at %X/%X is encrypted but no WAL encryption hook is loaded",
+						LSN_FORMAT_ARGS(RecPtr)),
+				 errhint("Add the extension that encrypted the WAL to \"shared_preload_libraries\".")));
+#else
+		state->decode_opaque = true;
+		return true;
+#endif
+	}
+
+	/*
+	 * A single-page record points into readBuf, which ReadPageInternal reuses
+	 * for later reads of the same page; decrypting there would leave
+	 * plaintext behind for a second read to fail the CRC on. Copy only the
+	 * header to readRecordBuf and decrypt the body out of readBuf behind it,
+	 * so out and body never overlap. On failure readBuf is unmodified.
+	 */
+	if (!assembled)
+	{
+		if (state->readRecordBufSize < record->xl_tot_len)
+			allocate_recordbuf(state, record->xl_tot_len);
+		memcpy(state->readRecordBuf, record, SizeOfXLogRecord);
+		record = (XLogRecord *) state->readRecordBuf;
+	}
+	out = (char *) record + SizeOfXLogRecord;
+
+	/* an empty body would never have been encrypted, see XLogEncryptRecordBody */
+	if (!xlog_record_crypt->decrypt(record, body, body_len, out, &plain_len) ||
+		plain_len == 0 || plain_len > body_len)
+	{
+#ifndef FRONTEND
+		ereport(ERROR,
+				(errcode(ERRCODE_DATA_CORRUPTED),
+				 errmsg("could not decrypt WAL record at %X/%X",
+						LSN_FORMAT_ARGS(RecPtr)),
+				 errhint("The loaded WAL encryption hook could not decrypt the record.")));
+#else
+		report_invalid_record(state,
+							  "could not decrypt WAL record at %X/%X",
+							  LSN_FORMAT_ARGS(RecPtr));
+		return false;
+#endif
+	}
+
+	record->xl_tot_len = (uint32) (SizeOfXLogRecord + plain_len);
+	record->xl_info &= ~XLR_ENCRYPTED;
+	*recordp = record;
+	state->decode_decrypted = true;
+	return true;
+}
+
 static XLogPageReadResult
 XLogDecodeNextRecord(XLogReaderState *state, bool nonblocking)
 {
@@ -898,6 +1023,12 @@ restart:
 		/* Pretend it extends to end of segment */
 		state->NextRecPtr += state->segcxt.ws_segsize - 1;
 		state->NextRecPtr -= XLogSegmentOffset(state->NextRecPtr, state->segcxt.ws_segsize);
+	}
+
+	if (record->xl_info & XLR_ENCRYPTED)
+	{
+		if (!XLogDecryptRecord(state, &record, RecPtr, assembled))
+			goto err;
 	}
 
 	/*
@@ -1656,6 +1787,10 @@ ResetDecoder(XLogReaderState *state)
 	/* Clear error state. */
 	state->errormsg_buf[0] = '\0';
 	state->errormsg_deferred = false;
+
+	/* Drop any decrypt hand-off to a decode that will not happen. */
+	state->decode_opaque = false;
+	state->decode_decrypted = false;
 }
 
 /*
@@ -1734,6 +1869,16 @@ DecodeXLogRecord(XLogReaderState *state,
 	decoded->main_data = NULL;
 	decoded->main_data_len = 0;
 	decoded->max_block_id = -1;
+	decoded->opaque_encrypted = state->decode_opaque;
+	decoded->was_encrypted = state->decode_decrypted;
+	state->decode_opaque = false;
+	state->decode_decrypted = false;
+	if (decoded->opaque_encrypted)
+	{
+		/* No body to decode; the caller asked for the header only. */
+		decoded->size = MAXALIGN(offsetof(DecodedXLogRecord, blocks[0]));
+		return true;
+	}
 	ptr = (char *) record;
 	ptr += SizeOfXLogRecord;
 	remaining = record->xl_tot_len - SizeOfXLogRecord;

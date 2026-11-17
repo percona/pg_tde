@@ -113,11 +113,11 @@ $primary->safe_psql('postgres',
 	"SELECT pg_tde_set_server_key_using_global_key_provider('server-key', 'keyring');"
 );
 
-# This is a quite ugly dance to make sure we have a replica starting in a stats
-# with encrypted WAL and without. We do this by taking a base backup while
-# encryption is disabled and one where it is enabled.
+# This is a quite ugly dance to make sure we have a replica with the WAL key
+# and one without. We do this by taking a base backup before the WAL key
+# exists and one after.
 #
-# We also generate some plaintext WAL and some ecrnypted WAL.
+# We also generate some plaintext WAL and some encrypted WAL.
 
 $primary->backup('plain_wal', backup_options => [ '-X', 'none' ]);
 
@@ -158,12 +158,12 @@ like(
 	`strings $archive_dir/0000000100000000000000??`,
 	qr/foobar_plain/,
 	'should find foobar_plain in archive');
-like(
+unlike(
 	`strings $archive_dir/0000000100000000000000??`,
 	qr/foobar_enc/,
-	'should find foobar_enc in archive');
+	'should not find foobar_enc in archive since it is encrypted');
 
-# Test restore_command with encrypted WAL
+# Test restore_command with the WAL key in the backup
 
 my $replica_enc = PostgreSQL::Test::Cluster->new('replica_enc');
 $replica_enc->init_from_backup($primary, 'enc_wal');
@@ -177,10 +177,10 @@ $replica_enc->wait_for_log("waiting for WAL to become available");
 
 $data_dir = $replica_enc->data_dir;
 
-unlike(
+like(
 	`strings $data_dir/pg_wal/0000000100000000000000??`,
 	qr/foobar_plain/,
-	'should not find foobar_plain in WAL since it is encrypted');
+	'should find foobar_plain in WAL since it was written unencrypted');
 unlike(
 	`strings $data_dir/pg_wal/0000000100000000000000??`,
 	qr/foobar_enc/,
@@ -195,7 +195,7 @@ is($result, "foobar_plain\nfoobar_enc", 'b');
 
 $replica_enc->stop;
 
-# Test restore_command with plain WAL
+# Test restore_command with a backup from before the WAL key
 
 my $replica_plain = PostgreSQL::Test::Cluster->new('replica_plain');
 $replica_plain->init_from_backup($primary, 'plain_wal');
@@ -203,28 +203,13 @@ $replica_plain->append_conf('postgresql.conf',
 	"restore_command = 'pg_tde_restore_encrypt %f %p \"cp $archive_dir/%%f %%p\"'"
 );
 $replica_plain->set_standby_mode;
-$replica_plain->start;
+$replica_plain->start(fail_ok => 1);
 
-$replica_plain->wait_for_log("waiting for WAL to become available");
+$replica_plain->wait_for_log(
+	qr/FATAL:  WAL record uses WAL key [0-9a-f]{8} which is not in "pg_tde\/wal_keys"/
+);
+ok(1, 'replica without the WAL key stops with a clear error');
 
-$data_dir = $replica_plain->data_dir;
-
-like(
-	`strings $data_dir/pg_wal/0000000100000000000000??`,
-	qr/foobar_plain/,
-	'should find foobar_plain in WAL since it is not encrypted');
-like(
-	`strings $data_dir/pg_wal/0000000100000000000000??`,
-	qr/foobar_enc/,
-	'should find foobar_enc in WAL since it is not encrypted');
-
-$replica_plain->promote;
-
-$result = $replica_plain->safe_psql('postgres',
-	'SELECT * FROM t1 UNION ALL SELECT * FROM t2');
-
-is($result, "foobar_plain\nfoobar_enc", 'b');
-
-$replica_plain->stop;
+$replica_plain->stop('fast', fail_ok => 1);
 
 done_testing();

@@ -12,6 +12,8 @@ typedef enum
 	WAL_ENCRYPTION_RANGE_INVALID = 0,
 	WAL_ENCRYPTION_RANGE_UNENCRYPTED = 1,
 	WAL_ENCRYPTION_RANGE_ENCRYPTED = 2,
+	/* a key for record-level encryption, not a range: start is unused */
+	WAL_ENCRYPTION_RANGE_RECORD_KEY = 3,
 } WalEncryptionRangeType;
 
 typedef struct WalLocation
@@ -83,6 +85,30 @@ typedef struct WALKeyCacheRec
 
 	struct WALKeyCacheRec *next;
 } WALKeyCacheRec;
+
+/*
+ * A key for record-level encryption. Its id is the first 4 bytes of the
+ * base IV: random per key and preserved by server key rotation, which
+ * rewraps the entry with a new entry IV but keeps the internal key.
+ */
+typedef struct WalRecordKey
+{
+	uint32		id;
+	InternalKey key;
+} WalRecordKey;
+
+static inline uint32
+wal_record_key_id(const InternalKey *key)
+{
+	uint32		id;
+
+	memcpy(&id, key->base_iv, sizeof(id));
+	return id;
+}
+
+extern void pg_tde_create_wal_record_key(int key_len);
+extern bool pg_tde_read_last_wal_record_key(WalRecordKey *out);
+extern bool pg_tde_find_wal_record_key(uint32 id, WalRecordKey *out);
 
 extern int	pg_tde_count_wal_ranges_in_file(void);
 extern void pg_tde_create_wal_range(WalEncryptionRange *range, WalEncryptionRangeType type, int key_len);

@@ -10,9 +10,6 @@
 
 #include "access/xlog_internal.h"
 #include "access/xlog_smgr.h"
-#include "access/xloginsert.h"
-#include "storage/bufmgr.h"
-#include "utils/guc.h"
 #include "utils/memutils.h"
 
 #include "access/pg_tde_xlog_keys.h"
@@ -29,6 +26,7 @@
 #include "miscadmin.h"
 #include "port/atomics.h"
 #include "storage/shmem.h"
+#include "storage/spin.h"
 #endif
 
 static void CalcXLogPageIVPrefix(TimeLineID tli, XLogRecPtr lsn, const unsigned char *base_iv, char *iv_prefix);
@@ -38,12 +36,14 @@ static ssize_t tdeheap_xlog_seg_write(int fd, const void *buf, size_t count,
 									  off_t offset, TimeLineID tli,
 									  XLogSegNo segno, int segSize);
 
+#ifndef FRONTEND
+static void TDEXLogAllocOldKeysWriteBuf(void);
+#endif
+
 static const XLogSmgr tde_xlog_smgr = {
 	.seg_read = tdeheap_xlog_seg_read,
 	.seg_write = tdeheap_xlog_seg_write,
 };
-
-static void *EncryptionCryptCtx = NULL;
 
 /* TODO: can be swapped out to the disk */
 static WalEncryptionRange CurrentWalEncryptionRange = {
@@ -51,13 +51,6 @@ static WalEncryptionRange CurrentWalEncryptionRange = {
 	.start = {.tli = 0, .lsn = InvalidXLogRecPtr},
 	.end = {.tli = MaxTimeLineID, .lsn = MaxXLogRecPtr},
 };
-
-/*
- * Must be the same as in replication/walsender.c
- *
- * This is used to calculate the encryption buffer size.
- */
-#define MAX_SEND_SIZE (XLOG_BLCKSZ * 16)
 
 /*
  * Since the backend code needs to use atomics and shared memory while the
@@ -75,11 +68,14 @@ typedef struct EncryptionStateData
 	 */
 	pg_atomic_uint32 enc_key_tli;
 	pg_atomic_uint64 enc_key_lsn;
+
+	/* the current record key, published by the postmaster */
+	slock_t		write_key_lock;
+	bool		write_key_valid;
+	WalRecordKey write_key;
 } EncryptionStateData;
 
 static EncryptionStateData *EncryptionState = NULL;
-
-static char *EncryptionBuf;
 
 static XLogRecPtr
 TDEXLogGetEncKeyLsn()
@@ -107,57 +103,35 @@ TDEXLogSetEncKeyLocation(WalLocation loc)
 	pg_atomic_write_u64(&EncryptionState->enc_key_lsn, loc.lsn);
 }
 
-static Size TDEXLogEncryptBuffSize(void);
-
-static int	XLOGChooseNumBuffers(void);
-
-static int
-XLOGChooseNumBuffers(void)
+/* Copy the current record key out of shared memory; false if none. */
+bool
+TDEXLogGetWriteKey(WalRecordKey *out)
 {
-	int			xbuffers;
+	bool		valid;
 
-	xbuffers = NBuffers / 32;
-	if (xbuffers > (wal_segment_size / XLOG_BLCKSZ))
-		xbuffers = (wal_segment_size / XLOG_BLCKSZ);
-	if (xbuffers < 8)
-		xbuffers = 8;
-	return xbuffers;
+	SpinLockAcquire(&EncryptionState->write_key_lock);
+	valid = EncryptionState->write_key_valid;
+	if (valid)
+		*out = EncryptionState->write_key;
+	SpinLockRelease(&EncryptionState->write_key_lock);
+	return valid;
 }
 
-/*
- * Defines the size of the XLog encryption buffer
- */
-static Size
-TDEXLogEncryptBuffSize(void)
+static void
+TDEXLogSetWriteKey(const WalRecordKey *key)
 {
-	int			xbuffers;
-
-	xbuffers = (XLOGbuffers == -1) ? XLOGChooseNumBuffers() : XLOGbuffers;
-	return Max(MAX_SEND_SIZE, mul_size(XLOG_BLCKSZ, xbuffers));
+	SpinLockAcquire(&EncryptionState->write_key_lock);
+	EncryptionState->write_key = *key;
+	EncryptionState->write_key_valid = true;
+	SpinLockRelease(&EncryptionState->write_key_lock);
 }
 
 Size
 TDEXLogSmgrShmemSize(void)
 {
-	Size		sz;
-
-	sz = sizeof(EncryptionStateData);
-	sz = add_size(sz, TDEXLogEncryptBuffSize());
-	sz = add_size(sz, PG_IO_ALIGN_SIZE);
-
-	return sz;
+	return MAXALIGN(sizeof(EncryptionStateData));
 }
 
-/*
- * Alloc memory for the encryption buffer.
- *
- * It should fit XLog buffers (XLOG_BLCKSZ * wal_buffers). We can't
- * (re)alloc this buf in tdeheap_xlog_seg_write() based on the write size as
- * it's called in the CRIT section, hence no allocations are allowed.
- *
- * Access to this buffer happens during XLogWrite() call which should
- * be called with WALWriteLock held, hence no need in extra locks.
- */
 void
 TDEXLogSmgrShmemInit(void)
 {
@@ -174,14 +148,15 @@ TDEXLogSmgrShmemInit(void)
 	{
 		memset(EncryptionState, 0, sizeof(EncryptionStateData));
 
+		pg_atomic_init_u32(&EncryptionState->enc_key_tli, 0);
 		pg_atomic_init_u64(&EncryptionState->enc_key_lsn, 0);
+		SpinLockInit(&EncryptionState->write_key_lock);
+		EncryptionState->write_key_valid = false;
 
-		elog(DEBUG1, "pg_tde: initialized encryption buffer %lu bytes", TDEXLogSmgrShmemSize());
+		/* keep the WAL key out of the swap */
+		if (mlock(EncryptionState, sizeof(EncryptionStateData)) == -1)
+			elog(WARNING, "could not mlock WAL key in shared memory: %m");
 	}
-
-	EncryptionBuf = (char *) TYPEALIGN(PG_IO_ALIGN_SIZE, ((char *) EncryptionState) + sizeof(EncryptionStateData));
-
-	Assert((char *) EncryptionState + TDEXLogSmgrShmemSize() >= (char *) EncryptionBuf + TDEXLogEncryptBuffSize());
 }
 
 #else							/* !FRONTEND */
@@ -195,8 +170,6 @@ typedef struct EncryptionStateData
 static EncryptionStateData EncryptionStateD = {0};
 
 static EncryptionStateData *EncryptionState = &EncryptionStateD;
-
-static char EncryptionBuf[MAX_SEND_SIZE];
 
 static XLogRecPtr
 TDEXLogGetEncKeyLsn()
@@ -226,8 +199,11 @@ TDEXLogSmgrInit()
 }
 
 /*
- * Creates a new WAL range; all following WAL writes, until the new range, will
- * obey the rules of this range. See. comments to `WalEncryptionRange`.
+ * Sets up the write side at startup. Page-level encryption ended with
+ * record-level encryption: if the last range still encrypts pages, close it
+ * with an unencrypted range whose start the first write stamps. With
+ * encrypt_xlog, make sure a record key exists and publish it for
+ * process_init.
  *
  * TODO: We don't need `key_len` when range is unencrypted. And don't have to
  * generate a key in that case (which we do now).
@@ -236,7 +212,6 @@ void
 TDEXLogSmgrInitWrite(bool encrypt_xlog, int key_len)
 {
 	WalEncryptionRange *range;
-	WALKeyCacheRec *keys;
 
 	/*
 	 * If the postmaster have done a "soft" restart after a backend crash, we
@@ -247,43 +222,53 @@ TDEXLogSmgrInitWrite(bool encrypt_xlog, int key_len)
 
 	range = pg_tde_read_last_wal_range();
 
-	/*
-	 * Generate the key once, in the postmaster. EXEC_BACKEND children re-run
-	 * this hook but must adopt the postmaster's key from the key file, not
-	 * generate a fresh one per backend.
-	 */
 #ifndef FRONTEND
+	/* page-level ranges exist: writes before the boundary need the buffer */
+	if (range)
+		TDEXLogAllocOldKeysWriteBuf();
+
 	if (IsUnderPostmaster)
 	{
+		/* EXEC_BACKEND child: adopt what the postmaster set up */
 		if (range)
 			CurrentWalEncryptionRange = *range;
 	}
 	else
 #endif
 	{
-		/*
-		 * Always generate a new key on starting PostgreSQL to protect against
-		 * attacks on CTR ciphers based on comparing the WAL generated by two
-		 * divergent copies of the same cluster.
-		 */
-		if (encrypt_xlog)
-		{
-			pg_tde_create_wal_range(&CurrentWalEncryptionRange, WAL_ENCRYPTION_RANGE_ENCRYPTED, key_len);
-		}
-		else if (range && range->type == WAL_ENCRYPTION_RANGE_ENCRYPTED)
-		{
+		if (range && range->type == WAL_ENCRYPTION_RANGE_ENCRYPTED)
 			pg_tde_create_wal_range(&CurrentWalEncryptionRange, WAL_ENCRYPTION_RANGE_UNENCRYPTED, key_len);
-		}
 		else if (range)
 		{
 			CurrentWalEncryptionRange = *range;
 			TDEXLogSetEncKeyLocation(CurrentWalEncryptionRange.start);
 		}
+
+#ifndef FRONTEND
+		if (encrypt_xlog)
+		{
+			WalRecordKey rk;
+
+			bool		have_key = pg_tde_read_last_wal_record_key(&rk);
+			bool		cipher_changed = have_key && rk.key.key_len != key_len;
+
+			/* pg_tde.cipher changed: new key, readers find the old one by id */
+			if (!have_key || cipher_changed)
+			{
+				explicit_bzero(&rk, sizeof(rk));
+				pg_tde_create_wal_record_key(key_len);
+				if (!pg_tde_read_last_wal_record_key(&rk))
+					elog(ERROR, "could not read back the WAL key just created");
+				if (cipher_changed)
+					ereport(LOG, errmsg("created a new WAL key for the configured cipher"));
+			}
+			TDEXLogSetWriteKey(&rk);
+			explicit_bzero(&rk, sizeof(rk));
+		}
+#endif
 	}
 
-	keys = pg_tde_get_wal_cache_keys();
-
-	if (keys == NULL)
+	if (pg_tde_get_wal_cache_keys() == NULL)
 	{
 		WalLocation start = {.tli = 1, .lsn = 0};
 
@@ -328,62 +313,50 @@ TDEXLogSmgrInitWriteOldKeys()
 }
 
 /*
- * Encrypt XLog page(s) from the buf and write to the segment file.
+ * Writes that land before the boundary of the record-level format still
+ * belong to a page-level range (a walreceiver re-sending a segment on an
+ * upgraded standby, pg_tde_restore_encrypt re-encrypting a restored legacy
+ * segment) and have to be encrypted with the old keys. Such writes are at
+ * most a walsender message or one page, so a fixed buffer is enough.
  */
+#define OLD_KEYS_WRITE_BUF_SIZE (XLOG_BLCKSZ * 16)
+#ifdef FRONTEND
+static char old_keys_write_buf[OLD_KEYS_WRITE_BUF_SIZE];
+#else
+static char *old_keys_write_buf = NULL;
+
+static void
+TDEXLogAllocOldKeysWriteBuf(void)
+{
+	if (old_keys_write_buf == NULL)
+		old_keys_write_buf = MemoryContextAlloc(TopMemoryContext, OLD_KEYS_WRITE_BUF_SIZE);
+}
+#endif
+
 static ssize_t
 TDEXLogWriteEncryptedPagesOldKeys(int fd, const void *buf, size_t count, off_t offset,
 								  TimeLineID tli, XLogSegNo segno, int segSize)
 {
-	char	   *enc_buff = EncryptionBuf;
-
+	if (count > OLD_KEYS_WRITE_BUF_SIZE)
+		elog(PANIC, "WAL write of %zu bytes before the record encryption boundary exceeds %d bytes",
+			 count, OLD_KEYS_WRITE_BUF_SIZE);
 #ifndef FRONTEND
-	Assert(count <= TDEXLogEncryptBuffSize());
+	if (old_keys_write_buf == NULL)
+	{
+		if (CritSectionCount > 0)
+			elog(PANIC, "no buffer for a WAL write before the record encryption boundary");
+		TDEXLogAllocOldKeysWriteBuf();
+	}
 #endif
-
-	/* Copy the data as-is, as we might have unencrypted parts */
-	memcpy(enc_buff, buf, count);
+	memcpy(old_keys_write_buf, buf, count);
 
 	/*
 	 * This method potentially allocates, but only in very early execution Can
 	 * happen during a write, but we have one more cache entry preallocated.
 	 */
-	TDEXLogCryptBuffer(buf, enc_buff, count, offset, tli, segno, segSize);
+	TDEXLogCryptBuffer(buf, old_keys_write_buf, count, offset, tli, segno, segSize);
 
-	return pg_pwrite(fd, enc_buff, count, offset);
-}
-
-/*
- * Encrypt XLog page(s) from the buf and write to the segment file.
- */
-static ssize_t
-TDEXLogWriteEncryptedPages(int fd, const void *buf, size_t count, off_t offset,
-						   TimeLineID tli, XLogSegNo segno)
-{
-	char		iv_prefix[16];
-	WalEncryptionRange *range = &CurrentWalEncryptionRange;
-	char	   *enc_buff = EncryptionBuf;
-
-#ifndef FRONTEND
-	Assert(count <= TDEXLogEncryptBuffSize());
-#endif
-
-#ifdef TDE_XLOG_DEBUG
-	elog(DEBUG1, "write encrypted WAL, size: %lu, offset: %ld [%lX], seg: %X/%X, key_start_lsn: %u_%X/%X",
-		 count, offset, offset, LSN_FORMAT_ARGS(segno), range->start.tli, LSN_FORMAT_ARGS(range->start.lsn));
-#endif
-
-	CalcXLogPageIVPrefix(tli, segno, range->key.base_iv, iv_prefix);
-
-	pg_tde_stream_crypt(iv_prefix,
-						offset,
-						(char *) buf,
-						count,
-						enc_buff,
-						range->key.key,
-						range->key.key_len,
-						&EncryptionCryptCtx);
-
-	return pg_pwrite(fd, enc_buff, count, offset);
+	return pg_pwrite(fd, old_keys_write_buf, count, offset);
 }
 
 /*
@@ -428,6 +401,10 @@ tde_ensure_xlog_key_location(WalLocation loc)
 	return lastKeyUsable && afterWriteKey;
 }
 
+/*
+ * Records are encrypted by the XLogRecordCrypt hook, pages go out as they
+ * are.
+ */
 static ssize_t
 tdeheap_xlog_seg_write(int fd, const void *buf, size_t count, off_t offset,
 					   TimeLineID tli, XLogSegNo segno, int segSize)
@@ -436,20 +413,13 @@ tdeheap_xlog_seg_write(int fd, const void *buf, size_t count, off_t offset,
 	WalLocation loc = {.tli = tli};
 
 	XLogSegNoOffsetToRecPtr(segno, offset, segSize, loc.lsn);
+	/* stamps the boundary range on the first write after an upgrade */
 	lastKeyUsable = tde_ensure_xlog_key_location(loc);
 
 	if (!lastKeyUsable && CurrentWalEncryptionRange.type != WAL_ENCRYPTION_RANGE_INVALID)
-	{
 		return TDEXLogWriteEncryptedPagesOldKeys(fd, buf, count, offset, tli, segno, segSize);
-	}
-	else if (CurrentWalEncryptionRange.type == WAL_ENCRYPTION_RANGE_ENCRYPTED)
-	{
-		return TDEXLogWriteEncryptedPages(fd, buf, count, offset, tli, segno);
-	}
-	else
-	{
-		return pg_pwrite(fd, buf, count, offset);
-	}
+
+	return pg_pwrite(fd, buf, count, offset);
 }
 
 /*

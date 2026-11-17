@@ -20,30 +20,27 @@ $node->init(
 	auth_extra => [ '--create-role', 'backupuser' ]);
 $node->start;
 
-# Sanity checks for options with WAL encryption
-$node->command_fails_like(
-	[ 'pg_tde_basebackup', '-D', "$tempdir/backup", '-E', '-Ft' ],
-	qr/can not encrypt WAL in tar mode/,
-	'encryption in tar mode');
-
-$node->command_fails_like(
-	[ 'pg_tde_basebackup', '-D', "$tempdir/backup", '-E', '-X', 'fetch' ],
-	qr/WAL encryption can only be used with WAL streaming/,
-	'encryption with WAL fetch');
-
-$node->command_fails_like(
-	[ 'pg_tde_basebackup', '-D', "$tempdir/backup", '-E', '-X', 'none' ],
-	qr/WAL encryption can only be used with WAL streaming/,
-	'encryption with WAL none');
-
-$node->command_fails_like(
-	[ 'pg_tde_basebackup', '-D', "$tempdir/backup", '-E' ],
-	qr/could not find server principal key/,
-	'encryption with no pg_tde dir');
-
-$node->command_fails_like(
-	[ 'pg_tde_basebackup', '-D', "$tempdir/backup", '--encrypt-wal' ],
-	qr/could not find server principal key/,
-	'encryption with no pg_tde dir long flag');
+# -E is accepted for compatibility but does nothing
+my $i = 0;
+foreach my $args (
+	[ '-E', '-X', 'stream' ],
+	[ '-E', '-Ft' ],
+	[ '-E', '-X', 'fetch' ],
+	[ '-E', '-X', 'none' ],
+	['--encrypt-wal'])
+{
+	$i++;
+	$node->command_checks_all(
+		[
+			'pg_tde_basebackup', '-D',
+			"$tempdir/backup$i", '--checkpoint',
+			'fast', '--no-sync',
+			@$args
+		],
+		0,
+		[],
+		[qr/warning: -E\/--encrypt-wal is deprecated and has no effect/],
+		"@$args");
+}
 
 done_testing();

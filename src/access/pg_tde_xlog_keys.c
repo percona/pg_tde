@@ -57,7 +57,7 @@ static WALKeyCacheRec *tde_wal_key_last_rec = NULL;
 static WalEncryptionRange *tde_wal_prealloc_range = NULL;
 
 static WALKeyCacheRec *pg_tde_add_wal_range_to_cache(WalEncryptionRange *cached_range);
-static WalEncryptionRange *pg_tde_wal_range_from_entry(const TDEPrincipalKey *principal_key, WalKeyFileEntry *entry);
+static WalEncryptionRange *pg_tde_wal_range_from_entry(const TDEPrincipalKey *principal_key, WalKeyFileEntry *entry, bool use_prealloc);
 static void pg_tde_initialize_wal_key_file_entry(WalKeyFileEntry *entry, const TDEPrincipalKey *principal_key, const WalEncryptionRange *range);
 static int	pg_tde_open_wal_key_file_basic(const char *filename, int flags, bool ignore_missing);
 static int	pg_tde_open_wal_key_file_read(const char *filename, bool ignore_missing, off_t *curr_pos);
@@ -68,6 +68,9 @@ static void pg_tde_wal_key_file_header_read(const char *filename, int fd, WalKey
 static int	pg_tde_wal_key_file_header_write(const char *filename, int fd, const TDESignedPrincipalKeyInfo *signed_key_info, off_t *bytes_written);
 static void pg_tde_write_one_wal_key_file_entry(int fd, const WalKeyFileEntry *entry, off_t *offset, const char *db_map_path);
 static void pg_tde_write_wal_key_file_entry(const WalEncryptionRange *range, const TDEPrincipalKey *principal_key);
+static int	pg_tde_wal_key_count(int fd);
+static bool pg_tde_wal_key_file_version_ok(int32 file_version);
+static int	pg_tde_last_range_index(int fd, int below);
 
 void
 pg_tde_free_wal_key_cache(void)
@@ -93,14 +96,18 @@ pg_tde_wal_last_range_set_location(WalLocation loc)
 	LWLock	   *lock_pk = tde_lwlock_enc_keys();
 	int			fd;
 	off_t		read_pos,
-				write_pos,
-				last_key_idx;
+				write_pos;
+	int			last_key_idx;
+	int			prev_idx;
 
 	LWLockAcquire(lock_pk, LW_EXCLUSIVE);
 
 	fd = pg_tde_open_wal_key_file_write(get_wal_key_file_path(), NULL, false, &read_pos);
 
-	last_key_idx = ((lseek(fd, 0, SEEK_END) - sizeof(WalKeyFileHeader)) / sizeof(WalKeyFileEntry)) - 1;
+	last_key_idx = pg_tde_last_range_index(fd, pg_tde_wal_key_count(fd));
+	if (last_key_idx < 0)
+		ereport(ERROR,
+				errmsg("no WAL range to stamp in \"%s\"", get_wal_key_file_path()));
 	write_pos = sizeof(WalKeyFileHeader) +
 		(last_key_idx * sizeof(WalKeyFileEntry)) +
 		offsetof(WalKeyFileEntry, range_start);
@@ -113,13 +120,14 @@ pg_tde_wal_last_range_set_location(WalLocation loc)
 	}
 
 	/*
-	 * If the last key overlaps with the previous, then invalidate the
+	 * If the last range overlaps with the previous, then invalidate the
 	 * previous one. This may (and will) happen on replicas because it
 	 * re-reads primary's data from the beginning of the segment on restart.
 	 */
-	if (last_key_idx > 0)
+	prev_idx = pg_tde_last_range_index(fd, last_key_idx);
+	if (prev_idx >= 0)
 	{
-		off_t		prev_key_pos = sizeof(WalKeyFileHeader) + ((last_key_idx - 1) * sizeof(WalKeyFileEntry));
+		off_t		prev_key_pos = sizeof(WalKeyFileHeader) + (prev_idx * sizeof(WalKeyFileEntry));
 		WalKeyFileEntry prev_entry;
 
 		if (pg_pread(fd, &prev_entry, sizeof(WalKeyFileEntry), prev_key_pos) != sizeof(WalKeyFileEntry))
@@ -193,6 +201,135 @@ pg_tde_create_wal_range(WalEncryptionRange *range, WalEncryptionRangeType type, 
 	LWLockRelease(tde_lwlock_enc_keys());
 }
 
+void
+pg_tde_create_wal_record_key(int key_len)
+{
+	TDEPrincipalKey *principal_key;
+	WalEncryptionRange range = {
+		.type = WAL_ENCRYPTION_RANGE_RECORD_KEY,
+		.start = {.tli = 0, .lsn = InvalidXLogRecPtr},
+		.end = {.tli = MaxTimeLineID, .lsn = MaxXLogRecPtr},
+	};
+
+	LWLockAcquire(tde_lwlock_enc_keys(), LW_EXCLUSIVE);
+
+	principal_key = GetPrincipalKey(GLOBAL_DATA_TDE_OID, LW_EXCLUSIVE);
+	if (principal_key == NULL)
+		ereport(ERROR,
+				errmsg("principal key not configured"),
+				errhint("Use pg_tde_set_server_key_using_global_key_provider() to configure one."));
+
+	pg_tde_generate_internal_key(&range.key, key_len);
+	pg_tde_write_wal_key_file_entry(&range, principal_key);
+	explicit_bzero(&range.key, sizeof(range.key));
+
+#ifdef FRONTEND
+	free(principal_key);
+#endif
+	LWLockRelease(tde_lwlock_enc_keys());
+}
+
+/*
+ * Scan the file for record keys, newest first. With id_match false the
+ * newest one wins, otherwise the one whose id matches. False when none.
+ */
+static bool
+pg_tde_scan_wal_record_keys(bool id_match, uint32 id, WalRecordKey *out)
+{
+	LWLock	   *lock_pk = tde_lwlock_enc_keys();
+	TDEPrincipalKey *principal_key;
+	int			fd;
+	off_t		read_pos;
+	bool		found = false;
+
+	LWLockAcquire(lock_pk, LW_SHARED);
+	principal_key = GetPrincipalKey(GLOBAL_DATA_TDE_OID, LW_SHARED);
+	if (principal_key == NULL)
+	{
+		LWLockRelease(lock_pk);
+		ereport(ERROR,
+				errmsg("principal key not configured"),
+				errhint("Use pg_tde_set_server_key_using_global_key_provider() to configure one."));
+	}
+
+	fd = pg_tde_open_wal_key_file_read(get_wal_key_file_path(), true, &read_pos);
+	if (fd < 0)
+	{
+#ifdef FRONTEND
+		pfree(principal_key);
+#endif
+		LWLockRelease(lock_pk);
+		return false;
+	}
+
+	for (int idx = pg_tde_wal_key_count(fd) - 1; idx >= 0 && !found; idx--)
+	{
+		WalKeyFileEntry entry;
+		WalEncryptionRange *range;
+
+		pg_tde_read_one_wal_key_file_entry2(fd, idx, &entry);
+		if (entry.range_type != WAL_ENCRYPTION_RANGE_RECORD_KEY)
+			continue;
+		if (id_match && memcmp(entry.key_base_iv, &id, sizeof(id)) != 0)
+			continue;
+
+		range = pg_tde_wal_range_from_entry(principal_key, &entry, false);
+		out->id = wal_record_key_id(&range->key);
+		out->key = range->key;
+		found = true;
+		explicit_bzero(range, sizeof(*range));
+		pfree(range);
+	}
+
+	CloseTransientFile(fd);
+#ifdef FRONTEND
+	pfree(principal_key);
+#endif
+	LWLockRelease(lock_pk);
+
+	return found;
+}
+
+bool
+pg_tde_read_last_wal_record_key(WalRecordKey *out)
+{
+	return pg_tde_scan_wal_record_keys(false, 0, out);
+}
+
+bool
+pg_tde_find_wal_record_key(uint32 id, WalRecordKey *out)
+{
+	return pg_tde_scan_wal_record_keys(true, id, out);
+}
+
+static int
+pg_tde_wal_key_count(int fd)
+{
+	off_t		size = lseek(fd, 0, SEEK_END);
+
+	if (size < (off_t) sizeof(WalKeyFileHeader))
+		return 0;
+	return (int) ((size - (off_t) sizeof(WalKeyFileHeader)) / (off_t) sizeof(WalKeyFileEntry));
+}
+
+/*
+ * Index of the last entry below the given index that is a range (not a
+ * record key), or -1.
+ */
+static int
+pg_tde_last_range_index(int fd, int below)
+{
+	for (int idx = below - 1; idx >= 0; idx--)
+	{
+		WalKeyFileEntry entry;
+
+		pg_tde_read_one_wal_key_file_entry2(fd, idx, &entry);
+		if (entry.range_type != WAL_ENCRYPTION_RANGE_RECORD_KEY)
+			return idx;
+	}
+	return -1;
+}
+
 /*
  * Returns last (the most recent) key for a given relation
  */
@@ -218,7 +355,6 @@ pg_tde_read_last_wal_range(void)
 	int			file_idx;
 	WalKeyFileEntry entry;
 	WalEncryptionRange *range;
-	off_t		fsize;
 
 	LWLockAcquire(lock_pk, LW_EXCLUSIVE);
 	principal_key = GetPrincipalKey(GLOBAL_DATA_TDE_OID, LW_EXCLUSIVE);
@@ -230,9 +366,8 @@ pg_tde_read_last_wal_range(void)
 	}
 
 	fd = pg_tde_open_wal_key_file_read(get_wal_key_file_path(), false, &read_pos);
-	fsize = lseek(fd, 0, SEEK_END);
-	/* No keys */
-	if (fsize == sizeof(WalKeyFileHeader))
+	file_idx = pg_tde_last_range_index(fd, pg_tde_wal_key_count(fd));
+	if (file_idx < 0)
 	{
 #ifdef FRONTEND
 		pfree(principal_key);
@@ -242,10 +377,9 @@ pg_tde_read_last_wal_range(void)
 		return NULL;
 	}
 
-	file_idx = ((fsize - sizeof(WalKeyFileHeader)) / sizeof(WalKeyFileEntry)) - 1;
 	pg_tde_read_one_wal_key_file_entry2(fd, file_idx, &entry);
 
-	range = pg_tde_wal_range_from_entry(principal_key, &entry);
+	range = pg_tde_wal_range_from_entry(principal_key, &entry, true);
 #ifdef FRONTEND
 	pfree(principal_key);
 #endif
@@ -265,6 +399,10 @@ pg_tde_fetch_wal_keys(WalLocation start)
 	int			fd;
 	int			keys_count;
 	WALKeyCacheRec *return_wal_rec = NULL;
+	WalEncryptionRange stub_range = {
+		.start = {.tli = 0, .lsn = InvalidXLogRecPtr},
+		.end = {.tli = MaxTimeLineID, .lsn = MaxXLogRecPtr},
+	};
 
 	LWLockAcquire(lock_pk, LW_SHARED);
 	principal_key = GetPrincipalKey(GLOBAL_DATA_TDE_OID, LW_SHARED);
@@ -287,10 +425,6 @@ pg_tde_fetch_wal_keys(WalLocation start)
 	if (keys_count == 0)
 	{
 		WALKeyCacheRec *wal_rec;
-		WalEncryptionRange stub_range = {
-			.start = {.tli = 0, .lsn = InvalidXLogRecPtr},
-			.end = {.tli = MaxTimeLineID, .lsn = MaxXLogRecPtr},
-		};
 
 		wal_rec = pg_tde_add_wal_range_to_cache(&stub_range);
 
@@ -310,13 +444,16 @@ pg_tde_fetch_wal_keys(WalLocation start)
 		pg_tde_read_one_wal_key_file_entry2(fd, file_idx, &entry);
 
 		/*
-		 * Skip new (just created but not updated by write) and invalid keys
+		 * Skip new (just created but not updated by write) and invalid keys.
+		 * Record keys keep an invalid start on purpose and never enter the
+		 * range cache.
 		 */
 		if (entry.range_type != WAL_ENCRYPTION_RANGE_INVALID &&
+			entry.range_type != WAL_ENCRYPTION_RANGE_RECORD_KEY &&
 			wal_location_valid(entry.range_start) &&
 			wal_location_cmp(entry.range_start, start) >= 0)
 		{
-			WalEncryptionRange *range = pg_tde_wal_range_from_entry(principal_key, &entry);
+			WalEncryptionRange *range = pg_tde_wal_range_from_entry(principal_key, &entry, true);
 			WALKeyCacheRec *wal_rec;
 
 			wal_rec = pg_tde_add_wal_range_to_cache(range);
@@ -327,6 +464,15 @@ pg_tde_fetch_wal_keys(WalLocation start)
 				return_wal_rec = wal_rec;
 		}
 	}
+
+	/*
+	 * Only record keys (or ranges not stamped yet): stub the cache like an
+	 * empty file, or every read rescans the file. A refresh of a populated
+	 * cache gets no stub.
+	 */
+	if (return_wal_rec == NULL && tde_wal_key_cache == NULL)
+		return_wal_rec = pg_tde_add_wal_range_to_cache(&stub_range);
+
 #ifdef FRONTEND
 	pfree(principal_key);
 #endif
@@ -396,6 +542,18 @@ pg_tde_add_wal_range_to_cache(WalEncryptionRange *range)
 	return wal_rec;
 }
 
+/*
+ * Version 3 has the entries of version 2, but some of them can be record
+ * keys. Older releases do not know those and refuse the file, which also
+ * keeps them away from WAL they would take for corrupted.
+ */
+static bool
+pg_tde_wal_key_file_version_ok(int32 file_version)
+{
+	return FILEMAGIC_TYPE(file_version) == FILEMAGIC_TYPE(PG_TDE_WAL_KEY_FILE_MAGIC) &&
+		(FILEMAGIC_VERSION(file_version) == 2 || FILEMAGIC_VERSION(file_version) == 3);
+}
+
 static int
 pg_tde_open_wal_key_file_basic(const char *filename,
 							   int flags,
@@ -431,7 +589,7 @@ pg_tde_open_wal_key_file_read(const char *filename,
 		return fd;
 
 	pg_tde_wal_key_file_header_read(filename, fd, &fheader, &bytes_read);
-	if (bytes_read > 0 && fheader.file_version != PG_TDE_WAL_KEY_FILE_MAGIC)
+	if (bytes_read > 0 && !pg_tde_wal_key_file_version_ok(fheader.file_version))
 		ereport(FATAL,
 				errcode_for_file_access(),
 				errmsg("WAL key file \"%s\" is corrupted or has wrong version: %m", filename));
@@ -458,7 +616,7 @@ pg_tde_open_wal_key_file_write(const char *filename,
 	fd = pg_tde_open_wal_key_file_basic(filename, file_flags, false);
 
 	pg_tde_wal_key_file_header_read(filename, fd, &fheader, &bytes_read);
-	if (bytes_read > 0 && fheader.file_version != PG_TDE_WAL_KEY_FILE_MAGIC)
+	if (bytes_read > 0 && !pg_tde_wal_key_file_version_ok(fheader.file_version))
 		ereport(FATAL,
 				errcode_for_file_access(),
 				errmsg("WAL key file \"%s\" has wrong version: %m", filename));
@@ -595,11 +753,17 @@ pg_tde_write_wal_key_file_entry(const WalEncryptionRange *range,
 }
 
 static WalEncryptionRange *
-pg_tde_wal_range_from_entry(const TDEPrincipalKey *principal_key, WalKeyFileEntry *entry)
+pg_tde_wal_range_from_entry(const TDEPrincipalKey *principal_key, WalKeyFileEntry *entry, bool use_prealloc)
 {
-	WalEncryptionRange *range = tde_wal_prealloc_range == NULL ? palloc0_object(WalEncryptionRange) : tde_wal_prealloc_range;
+	WalEncryptionRange *range;
 
-	tde_wal_prealloc_range = NULL;
+	if (use_prealloc && tde_wal_prealloc_range != NULL)
+	{
+		range = tde_wal_prealloc_range;
+		tde_wal_prealloc_range = NULL;
+	}
+	else
+		range = palloc0_object(WalEncryptionRange);
 
 	Assert(principal_key);
 
@@ -653,7 +817,9 @@ pg_tde_initialize_wal_key_file_entry(WalKeyFileEntry *entry,
 									 const TDEPrincipalKey *principal_key,
 									 const WalEncryptionRange *range)
 {
-	Assert(range->type == WAL_ENCRYPTION_RANGE_ENCRYPTED || range->type == WAL_ENCRYPTION_RANGE_UNENCRYPTED);
+	Assert(range->type == WAL_ENCRYPTION_RANGE_ENCRYPTED ||
+		   range->type == WAL_ENCRYPTION_RANGE_UNENCRYPTED ||
+		   range->type == WAL_ENCRYPTION_RANGE_RECORD_KEY);
 
 	memset(entry, 0, sizeof(WalKeyFileEntry));
 
@@ -720,7 +886,7 @@ pg_tde_perform_rotate_server_key(const TDEPrincipalKey *principal_key,
 			break;
 
 		/* Decrypt and re-encrypt key */
-		range = pg_tde_wal_range_from_entry(principal_key, &read_map_entry);
+		range = pg_tde_wal_range_from_entry(principal_key, &read_map_entry, false);
 		pg_tde_initialize_wal_key_file_entry(&write_map_entry, new_principal_key, range);
 		pg_tde_write_one_wal_key_file_entry(new_fd, &write_map_entry, &new_curr_pos, tmp_path);
 		pfree(range);
@@ -985,6 +1151,27 @@ range_from_disk_entry_v1(int fd, off_t *entry_offset, const TDEPrincipalKey *pri
 	return true;
 }
 
+/* Stamp the current version on the header of the file. */
+static void
+pg_tde_wal_key_file_set_version(void)
+{
+	const char *path = get_wal_key_file_path();
+	int32		file_version = PG_TDE_WAL_KEY_FILE_MAGIC;
+	int			fd;
+
+	fd = pg_tde_open_wal_key_file_basic(path, O_RDWR | PG_BINARY, false);
+	if (pg_pwrite(fd, &file_version, sizeof(file_version),
+				  offsetof(WalKeyFileHeader, file_version)) != sizeof(file_version))
+		ereport(ERROR,
+				errcode_for_file_access(),
+				errmsg("could not write WAL key file \"%s\": %m", path));
+	if (pg_fsync(fd) != 0)
+		ereport(data_sync_elevel(ERROR),
+				errcode_for_file_access(),
+				errmsg("could not fsync file \"%s\": %m", path));
+	CloseTransientFile(fd);
+}
+
 void
 pg_tde_update_wal_keys_file(void)
 {
@@ -1012,6 +1199,16 @@ pg_tde_update_wal_keys_file(void)
 	if (fheader.file_version == PG_TDE_WAL_KEY_FILE_MAGIC)
 	{
 		CloseTransientFile(old_fd);
+		return;
+	}
+
+	/* Same entries in version 2, only the header changes */
+	if (read_pos > 0 &&
+		FILEMAGIC_TYPE(fheader.file_version) == FILEMAGIC_TYPE(PG_TDE_WAL_KEY_FILE_MAGIC) &&
+		FILEMAGIC_VERSION(fheader.file_version) == 2)
+	{
+		CloseTransientFile(old_fd);
+		pg_tde_wal_key_file_set_version();
 		return;
 	}
 

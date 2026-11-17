@@ -14,6 +14,9 @@ extern void TDEXLogSmgrShmemInit(void);
 extern void TDEXLogSmgrInit(void);
 extern void TDEXLogSmgrInitWrite(bool encrypt_xlog, int key_len);
 extern void TDEXLogSmgrInitWriteOldKeys(void);
+#ifndef FRONTEND
+extern bool TDEXLogGetWriteKey(WalRecordKey *out);
+#endif
 
 extern void TDEXLogCryptBuffer(const void *buf, void *out_buf, size_t count, off_t offset,
 							   TimeLineID tli, XLogSegNo segno, int segSize);
