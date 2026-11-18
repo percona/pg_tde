@@ -13,6 +13,8 @@
 - Fix pg_tde_basebackup writing unreadable WAL at the start of a segment when encrypting streamed WAL ([PG-2963](https://perconadev.atlassian.net/browse/PG-2963))
 - Fix ALTER INDEX and ALTER SEQUENCE, e.g. SET TABLESPACE or SET UNLOGGED, rewriting indexes and sequences of encrypted tables unencrypted ([PG-2961](https://perconadev.atlassian.net/browse/PG-2961))
 - Fix ATTACH PARTITION creating unencrypted indexes on encrypted partitions ([PG-2962](https://perconadev.atlassian.net/browse/PG-2962))
+- Escape key names in Vault request URLs and reject key names with empty, "." or ".." segments, so a key name always refers to a path inside the configured mount. Users using such URLs have to use pg_tde_change_key_provider to repair their configuration. ([PG-2948](https://perconadev.atlassian.net/browse/PG-2948))
+- Do not silently truncate long Vault request URLs ([PG-2947](https://perconadev.atlassian.net/browse/PG-2947))
 
 ## 2.3.0
 
