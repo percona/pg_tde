@@ -14,6 +14,8 @@
 - Fix ALTER INDEX and ALTER SEQUENCE, e.g. SET TABLESPACE or SET UNLOGGED, rewriting indexes and sequences of encrypted tables unencrypted ([PG-2961](https://perconadev.atlassian.net/browse/PG-2961))
 - Fix ATTACH PARTITION creating unencrypted indexes on encrypted partitions ([PG-2962](https://perconadev.atlassian.net/browse/PG-2962))
 - Fix crash in pg_tde_key_info(), pg_tde_server_key_info() and pg_tde_default_key_info() when the key provider of the key is missing ([PG-3004](https://perconadev.atlassian.net/browse/PG-3004))
+- Escape key names in Vault request URLs and reject key names with empty, "." or ".." segments, so a key name always refers to a path inside the configured mount. Users using such URLs have to use pg_tde_change_key_provider to repair their configuration. ([PG-2948](https://perconadev.atlassian.net/browse/PG-2948))
+- Do not silently truncate long Vault request URLs ([PG-2947](https://perconadev.atlassian.net/browse/PG-2947))
 
 ## 2.3.0
 
