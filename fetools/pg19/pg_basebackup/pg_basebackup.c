@@ -684,7 +684,7 @@ StartLogStreamer(char *startpos, uint32 timeline, char *sysidentifier,
 		pg_tde_fe_init(tdedir);
 		TDEXLogSmgrInit();
 
-		principalKey = GetPrincipalKey(GLOBAL_DATA_TDE_OID, NULL);
+		principalKey = pg_tde_get_server_key();
 		if (!principalKey)
 		{
 			pg_log_error("could not find server principal key");

@@ -87,10 +87,13 @@ pg_tde_free_wal_key_cache(void)
 	tde_wal_key_last_rec = NULL;
 }
 
+/*
+ * Sets the start location of the last WAL range.
+ */
 void
 pg_tde_wal_last_range_set_location(WalLocation loc)
 {
-	LWLock	   *lock_pk = tde_lwlock_enc_keys();
+	LWLock	   *lock_pk = tde_lwlock_wal_keys();
 	int			fd;
 	off_t		read_pos,
 				write_pos,
@@ -166,9 +169,11 @@ pg_tde_create_wal_range(WalEncryptionRange *range, WalEncryptionRangeType type, 
 {
 	TDEPrincipalKey *principal_key;
 
+	/* both locks to add a range */
 	LWLockAcquire(tde_lwlock_enc_keys(), LW_EXCLUSIVE);
+	LWLockAcquire(tde_lwlock_wal_keys(), LW_EXCLUSIVE);
 
-	principal_key = GetPrincipalKey(GLOBAL_DATA_TDE_OID, LW_EXCLUSIVE);
+	principal_key = pg_tde_get_server_key();
 	if (principal_key == NULL)
 	{
 		ereport(ERROR,
@@ -187,9 +192,7 @@ pg_tde_create_wal_range(WalEncryptionRange *range, WalEncryptionRangeType type, 
 
 	pg_tde_write_wal_key_file_entry(range, principal_key);
 
-#ifdef FRONTEND
-	free(principal_key);
-#endif
+	LWLockRelease(tde_lwlock_wal_keys());
 	LWLockRelease(tde_lwlock_enc_keys());
 }
 
@@ -212,7 +215,7 @@ WalEncryptionRange *
 pg_tde_read_last_wal_range(void)
 {
 	off_t		read_pos = 0;
-	LWLock	   *lock_pk = tde_lwlock_enc_keys();
+	LWLock	   *lock_pk = tde_lwlock_wal_keys();
 	TDEPrincipalKey *principal_key;
 	int			fd;
 	int			file_idx;
@@ -220,8 +223,8 @@ pg_tde_read_last_wal_range(void)
 	WalEncryptionRange *range;
 	off_t		fsize;
 
-	LWLockAcquire(lock_pk, LW_EXCLUSIVE);
-	principal_key = GetPrincipalKey(GLOBAL_DATA_TDE_OID, LW_EXCLUSIVE);
+	LWLockAcquire(lock_pk, LW_SHARED);
+	principal_key = pg_tde_get_server_key();
 	if (principal_key == NULL)
 	{
 		LWLockRelease(lock_pk);
@@ -234,9 +237,6 @@ pg_tde_read_last_wal_range(void)
 	/* No keys */
 	if (fsize == sizeof(WalKeyFileHeader))
 	{
-#ifdef FRONTEND
-		pfree(principal_key);
-#endif
 		LWLockRelease(lock_pk);
 		CloseTransientFile(fd);
 		return NULL;
@@ -246,28 +246,27 @@ pg_tde_read_last_wal_range(void)
 	pg_tde_read_one_wal_key_file_entry2(fd, file_idx, &entry);
 
 	range = pg_tde_wal_range_from_entry(principal_key, &entry);
-#ifdef FRONTEND
-	pfree(principal_key);
-#endif
 	LWLockRelease(lock_pk);
 	CloseTransientFile(fd);
 
 	return range;
 }
 
-/* Fetches WAL keys from disk and adds them to the WAL cache */
+/*
+ * Fetches WAL keys from disk and adds them to the WAL cache.
+ */
 WALKeyCacheRec *
 pg_tde_fetch_wal_keys(WalLocation start)
 {
 	off_t		read_pos = 0;
-	LWLock	   *lock_pk = tde_lwlock_enc_keys();
+	LWLock	   *lock_pk = tde_lwlock_wal_keys();
 	TDEPrincipalKey *principal_key;
 	int			fd;
 	int			keys_count;
 	WALKeyCacheRec *return_wal_rec = NULL;
 
 	LWLockAcquire(lock_pk, LW_SHARED);
-	principal_key = GetPrincipalKey(GLOBAL_DATA_TDE_OID, LW_SHARED);
+	principal_key = pg_tde_get_server_key();
 	if (principal_key == NULL)
 	{
 		LWLockRelease(lock_pk);
@@ -294,10 +293,6 @@ pg_tde_fetch_wal_keys(WalLocation start)
 
 		wal_rec = pg_tde_add_wal_range_to_cache(&stub_range);
 
-#ifdef FRONTEND
-		/* The backend frees it after copying to the cache. */
-		pfree(principal_key);
-#endif
 		LWLockRelease(lock_pk);
 		CloseTransientFile(fd);
 		return wal_rec;
@@ -327,9 +322,6 @@ pg_tde_fetch_wal_keys(WalLocation start)
 				return_wal_rec = wal_rec;
 		}
 	}
-#ifdef FRONTEND
-	pfree(principal_key);
-#endif
 	LWLockRelease(lock_pk);
 	CloseTransientFile(fd);
 
@@ -424,7 +416,9 @@ pg_tde_open_wal_key_file_read(const char *filename,
 	off_t		bytes_read = 0;
 
 	Assert(LWLockHeldByMeInMode(tde_lwlock_enc_keys(), LW_SHARED) ||
-		   LWLockHeldByMeInMode(tde_lwlock_enc_keys(), LW_EXCLUSIVE));
+		   LWLockHeldByMeInMode(tde_lwlock_enc_keys(), LW_EXCLUSIVE) ||
+		   LWLockHeldByMeInMode(tde_lwlock_wal_keys(), LW_SHARED) ||
+		   LWLockHeldByMeInMode(tde_lwlock_wal_keys(), LW_EXCLUSIVE));
 
 	fd = pg_tde_open_wal_key_file_basic(filename, O_RDONLY | PG_BINARY, ignore_missing);
 	if (ignore_missing && fd < 0)
@@ -453,7 +447,7 @@ pg_tde_open_wal_key_file_write(const char *filename,
 	off_t		bytes_written = 0;
 	int			file_flags = O_RDWR | O_CREAT | PG_BINARY | (truncate ? O_TRUNC : 0);
 
-	Assert(LWLockHeldByMeInMode(tde_lwlock_enc_keys(), LW_EXCLUSIVE));
+	Assert(LWLockHeldByMeInMode(tde_lwlock_wal_keys(), LW_EXCLUSIVE));
 
 	fd = pg_tde_open_wal_key_file_basic(filename, file_flags, false);
 
@@ -700,11 +694,15 @@ pg_tde_perform_rotate_server_key(const TDEPrincipalKey *principal_key,
 				new_fd;
 	char		tmp_path[MAXPGPATH];
 
+	Assert(LWLockHeldByMeInMode(tde_lwlock_enc_keys(), LW_EXCLUSIVE));
 	Assert(principal_key);
 
 	pg_tde_sign_principal_key_info(GLOBAL_DATA_TDE_OID, &new_signed_key_info, new_principal_key);
 
 	snprintf(tmp_path, MAXPGPATH, "%s.r", get_wal_key_file_path());
+
+	/* Keeps the WAL callbacks away from the file while we are replacing it */
+	LWLockAcquire(tde_lwlock_wal_keys(), LW_EXCLUSIVE);
 
 	old_fd = pg_tde_open_wal_key_file_read(get_wal_key_file_path(), false, &old_curr_pos);
 	new_fd = pg_tde_open_wal_key_file_write(tmp_path, &new_signed_key_info, true, &new_curr_pos);
@@ -734,6 +732,11 @@ pg_tde_perform_rotate_server_key(const TDEPrincipalKey *principal_key,
 	 * new data.
 	 */
 	durable_rename(tmp_path, get_wal_key_file_path(), ERROR);
+
+	/* principal_key may point to the cache entry, don't use it after this */
+	pg_tde_set_server_key_cache(new_principal_key);
+
+	LWLockRelease(tde_lwlock_wal_keys());
 
 	/*
 	 * We do WAL writes past the event ("the write behind logging") rather
@@ -769,10 +772,12 @@ pg_tde_save_server_key_redo(const TDESignedPrincipalKeyInfo *signed_key_info)
 	off_t		curr_pos;
 
 	LWLockAcquire(tde_lwlock_enc_keys(), LW_EXCLUSIVE);
+	LWLockAcquire(tde_lwlock_wal_keys(), LW_EXCLUSIVE);
 
 	fd = pg_tde_open_wal_key_file_write(get_wal_key_file_path(), signed_key_info, false, &curr_pos);
 	CloseTransientFile(fd);
 
+	LWLockRelease(tde_lwlock_wal_keys());
 	LWLockRelease(tde_lwlock_enc_keys());
 }
 #endif
@@ -807,8 +812,10 @@ pg_tde_save_server_key(const TDEPrincipalKey *principal_key, bool write_xlog)
 	}
 #endif
 
+	LWLockAcquire(tde_lwlock_wal_keys(), LW_EXCLUSIVE);
 	fd = pg_tde_open_wal_key_file_write(get_wal_key_file_path(), &signed_key_Info, true, &curr_pos);
 	CloseTransientFile(fd);
+	LWLockRelease(tde_lwlock_wal_keys());
 }
 
 /*
@@ -895,7 +902,10 @@ pg_tde_delete_server_key(void)
 	XLogInsert(RM_TDERMGR_ID, XLOG_TDE_DELETE_PRINCIPAL_KEY);
 
 	/* Remove whole key map file */
+	LWLockAcquire(tde_lwlock_wal_keys(), LW_EXCLUSIVE);
 	durable_unlink(get_wal_key_file_path(), ERROR);
+	pg_tde_set_server_key_cache(NULL);
+	LWLockRelease(tde_lwlock_wal_keys());
 }
 
 
@@ -1022,8 +1032,9 @@ pg_tde_update_wal_keys_file(void)
 		elog(ERROR, "wal_keys migration: unsupported or corrupted old file version %d", FILEMAGIC_VERSION(fheader.file_version));
 
 	/*
-	 * No real need in lock here as the func should be called only on the
-	 * server start, but GetPrincipalKey() expects one.
+	 * No real need in this lock and in tde_lwlock_wal_keys further, as the
+	 * func should be called only on the server start, but the functions below
+	 * expect them.
 	 */
 	LWLockAcquire(lock_pk, LW_EXCLUSIVE);
 
@@ -1040,6 +1051,8 @@ pg_tde_update_wal_keys_file(void)
 	}
 	pg_tde_sign_principal_key_info(GLOBAL_DATA_TDE_OID, &signed_key_info, principal_key);
 
+	LWLockAcquire(tde_lwlock_wal_keys(), LW_EXCLUSIVE);
+
 	new_fd = pg_tde_open_wal_key_file_write(tmp_wal_key_file_path, &signed_key_info, true, &write_pos);
 
 	while (read_range(old_fd, &read_pos, principal_key, &new_entry))
@@ -1051,6 +1064,7 @@ pg_tde_update_wal_keys_file(void)
 	CloseTransientFile(new_fd);
 	durable_rename(tmp_wal_key_file_path, get_wal_key_file_path(), ERROR);
 
+	LWLockRelease(tde_lwlock_wal_keys());
 	LWLockRelease(lock_pk);
 }
 

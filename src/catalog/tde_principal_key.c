@@ -100,7 +100,7 @@ static bool pg_tde_is_same_principal_key(TDEPrincipalKey *a, TDEPrincipalKey *b)
 static List *pg_tde_lock_and_list_databases(List **names);
 static void pg_tde_unlock_databases(void);
 static void pg_tde_update_default_principal_key_everywhere(TDEPrincipalKey *oldKey, TDEPrincipalKey *newKey, List *dbs);
-static void push_principal_key_to_cache(Oid databaseId, TDEPrincipalKey *principalKey);
+static void push_principal_key_to_cache(Oid databaseId, const TDEPrincipalKey *principalKey);
 static Datum pg_tde_get_key_info(PG_FUNCTION_ARGS, Oid dbOid);
 static TDEPrincipalKey *get_principal_key_from_keyring(Oid dbOid);
 static TDEPrincipalKey *GetPrincipalKeyNoDefault(Oid dbOid, LWLockMode lockMode);
@@ -215,6 +215,20 @@ tde_lwlock_enc_keys(void)
 }
 
 /*
+ * Lock that guards WAL keys.
+ *
+ * Don't XLogInsert()/XLogFlush() or take tde_lwlock_enc_keys while holding
+ * it. If both locks are needed, take tde_lwlock_enc_keys first.
+ */
+LWLock *
+tde_lwlock_wal_keys(void)
+{
+	Assert(principalKeyLocalState.sharedPrincipalKeyState);
+
+	return &principalKeyLocalState.sharedPrincipalKeyState->Locks[TDE_LWLOCK_WAL_KEYS].lock;
+}
+
+/*
  * Attaches to the DSA to local backend
  */
 static void
@@ -303,19 +317,24 @@ set_principal_key_with_keyring(const char *key_name,
 			pg_tde_save_server_key(new_principal_key, true);
 		else
 			pg_tde_save_principal_key(dbOid, new_principal_key, true);
+		push_principal_key_to_cache(dbOid, new_principal_key);
 	}
 	else
 	{
 		/* key rotation */
 		if (dbOid == GLOBAL_DATA_TDE_OID)
+		{
+			/* Updates the cache as well */
 			pg_tde_perform_rotate_server_key(curr_principal_key, new_principal_key, true);
+		}
 		else
+		{
 			pg_tde_perform_rotate_key(dbOid, curr_principal_key, new_principal_key, true);
 
-		clear_principal_key_cache(dbOid);
+			clear_principal_key_cache(dbOid);
+			push_principal_key_to_cache(dbOid, new_principal_key);
+		}
 	}
-
-	push_principal_key_to_cache(dbOid, new_principal_key);
 
 	LWLockRelease(lock_files);
 
@@ -372,12 +391,17 @@ xl_tde_perform_rotate_key(XLogPrincipalKeyRotate *xlrec)
 	memcpy(new_principal_key->keyData, key->data, key->len);
 
 	if (xlrec->databaseId == GLOBAL_DATA_TDE_OID)
+	{
+		/* Updates the cache as well */
 		pg_tde_perform_rotate_server_key(curr_principal_key, new_principal_key, false);
+	}
 	else
+	{
 		pg_tde_perform_rotate_key(xlrec->databaseId, curr_principal_key, new_principal_key, false);
 
-	clear_principal_key_cache(xlrec->databaseId);
-	push_principal_key_to_cache(xlrec->databaseId, new_principal_key);
+		clear_principal_key_cache(xlrec->databaseId);
+		push_principal_key_to_cache(xlrec->databaseId, new_principal_key);
+	}
 
 	LWLockRelease(tde_lwlock_enc_keys());
 
@@ -426,7 +450,7 @@ get_principal_key_from_cache(Oid dbOid)
  * remove the cache entry when the database is dropped.
  */
 static void
-push_principal_key_to_cache(Oid databaseId, TDEPrincipalKey *principalKey)
+push_principal_key_to_cache(Oid databaseId, const TDEPrincipalKey *principalKey)
 {
 	TDEPrincipalKeyCacheEntry *cacheEntry = NULL;
 	bool		found = false;
@@ -462,6 +486,70 @@ principal_key_startup_cleanup(Oid databaseId)
 	clear_principal_key_cache(databaseId);
 
 	pg_tde_delete_tde_files(databaseId);
+}
+
+/*
+ * Replaces the server key in the cache, or removes it if key is NULL.
+ *
+ * The caller must hold tde_lwlock_enc_keys and tde_lwlock_wal_keys in
+ * exclusive mode. Invalidates any pointer to the cached server key.
+ */
+void
+pg_tde_set_server_key_cache(const TDEPrincipalKey *key)
+{
+	Assert(LWLockHeldByMeInMode(tde_lwlock_enc_keys(), LW_EXCLUSIVE));
+	Assert(LWLockHeldByMeInMode(tde_lwlock_wal_keys(), LW_EXCLUSIVE));
+
+	clear_principal_key_cache(GLOBAL_DATA_TDE_OID);
+
+	if (key != NULL)
+		push_principal_key_to_cache(GLOBAL_DATA_TDE_OID, key);
+}
+
+/*
+ * Returns the server key, loading it into the cache if needed, or NULL if
+ * there is no server key.
+ *
+ * The caller must hold tde_lwlock_wal_keys in any mode.
+ */
+TDEPrincipalKey *
+pg_tde_get_server_key(void)
+{
+	TDEPrincipalKey *key;
+	TDESignedPrincipalKeyInfo *key_info;
+
+	Assert(LWLockHeldByMeInMode(tde_lwlock_wal_keys(), LW_SHARED) ||
+		   LWLockHeldByMeInMode(tde_lwlock_wal_keys(), LW_EXCLUSIVE));
+
+	key = get_principal_key_from_cache(GLOBAL_DATA_TDE_OID);
+	if (key != NULL)
+		return key;
+
+	key_info = pg_tde_get_server_key_info();
+	if (key_info == NULL)
+		return NULL;
+
+	key = pg_tde_load_principal_key(key_info);
+
+	push_principal_key_to_cache(GLOBAL_DATA_TDE_OID, key);
+
+	pfree(key);
+	pfree(key_info);
+
+	return get_principal_key_from_cache(GLOBAL_DATA_TDE_OID);
+}
+
+/*
+ * Makes the default key the server key if there is no server key yet.
+ *
+ * Called on the server start, before the WAL keys are read.
+ */
+void
+pg_tde_init_server_key(void)
+{
+	LWLockAcquire(tde_lwlock_enc_keys(), LW_EXCLUSIVE);
+	GetPrincipalKey(GLOBAL_DATA_TDE_OID, LW_EXCLUSIVE);
+	LWLockRelease(tde_lwlock_enc_keys());
 }
 
 static void
@@ -1066,6 +1154,21 @@ get_principal_key_from_keyring(Oid dbOid)
 	return principalKey;
 }
 
+#ifdef FRONTEND
+/*
+ * Returns the server key from the process-local cache, or NULL if there is no
+ * server key. pg_tde_set_data_dir() resets the cache and invalidates the key.
+ */
+TDEPrincipalKey *
+pg_tde_get_server_key(void)
+{
+	if (fe_server_principal_key_cache == NULL)
+		fe_server_principal_key_cache = get_principal_key_from_keyring(GLOBAL_DATA_TDE_OID);
+
+	return fe_server_principal_key_cache;
+}
+#endif
+
 /*
  * If the principal key is not present in the cache, it is loaded from
  * the keyring and stored in the cache.
@@ -1105,17 +1208,6 @@ GetPrincipalKeyNoDefault(Oid dbOid, LWLockMode lockMode)
 	}
 #endif
 
-#ifdef FRONTEND
-	/* Only cache the server key; it is the only one used in WAL encryption */
-	if (dbOid == GLOBAL_DATA_TDE_OID && fe_server_principal_key_cache != NULL)
-	{
-		TDEPrincipalKey *copy = palloc_object(TDEPrincipalKey);
-
-		*copy = *fe_server_principal_key_cache;
-		return copy;
-	}
-#endif
-
 	principalKey = get_principal_key_from_keyring(dbOid);
 
 #ifndef FRONTEND
@@ -1129,15 +1221,6 @@ GetPrincipalKeyNoDefault(Oid dbOid, LWLockMode lockMode)
 		 */
 		pfree(principalKey);
 		principalKey = get_principal_key_from_cache(dbOid);
-	}
-#else
-	/* Cache on first successful read for GLOBAL_DATA_TDE_OID */
-	if (principalKey != NULL &&
-		dbOid == GLOBAL_DATA_TDE_OID &&
-		fe_server_principal_key_cache == NULL)
-	{
-		fe_server_principal_key_cache = palloc_object(TDEPrincipalKey);
-		*fe_server_principal_key_cache = *principalKey;
 	}
 #endif
 
@@ -1443,12 +1526,17 @@ pg_tde_rotate_default_key_for_database(Oid dbOid, TDEPrincipalKey *oldKey, TDEPr
 	*newKey = *newKeyTemplate;
 
 	if (dbOid == GLOBAL_DATA_TDE_OID)
+	{
+		/* Updates the cache as well */
 		pg_tde_perform_rotate_server_key(oldKey, newKey, true);
+	}
 	else
+	{
 		pg_tde_perform_rotate_key(dbOid, oldKey, newKey, true);
 
-	clear_principal_key_cache(dbOid);
-	push_principal_key_to_cache(dbOid, newKey);
+		clear_principal_key_cache(dbOid);
+		push_principal_key_to_cache(dbOid, newKey);
+	}
 
 	pfree(newKey);
 }
