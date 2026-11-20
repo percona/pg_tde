@@ -15,6 +15,7 @@
 - Fix ALTER INDEX and ALTER SEQUENCE, e.g. SET TABLESPACE or SET UNLOGGED, rewriting indexes and sequences of encrypted tables unencrypted ([PG-2961](https://perconadev.atlassian.net/browse/PG-2961))
 - Fix ATTACH PARTITION creating unencrypted indexes on encrypted partitions ([PG-2962](https://perconadev.atlassian.net/browse/PG-2962))
 - Fix crash in pg_tde_key_info(), pg_tde_server_key_info() and pg_tde_default_key_info() when the key provider of the key is missing ([PG-3004](https://perconadev.atlassian.net/browse/PG-3004))
+- Fix setting, rotation and deletion of principal keys not being flushed to WAL, where a crash could leave the change applied on the primary but missing on its standbys, or the other way around ([PG-2833](https://perconadev.atlassian.net/browse/PG-2833))
 
 ## 2.3.0
 

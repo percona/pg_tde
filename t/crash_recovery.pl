@@ -127,6 +127,34 @@ PGTDE::poll_start($node);
 $stdout = $node->safe_psql('postgres', "SELECT nextval('seq_unlogged');");
 is($stdout, '1', 'sequence has been reset and can be used');
 
+# After a restart, the record of the server key rotation is the first WAL
+# write, which sets the start location of the WAL key. Check that it gets into
+# the re-encrypted copy of the WAL keys file.
+$node->safe_psql('postgres',
+	"SELECT pg_tde_create_key_using_global_key_provider('wal_encryption_key_3', 'global_keyring');"
+);
+$node->restart;
+
+$node->safe_psql(
+	'postgres', qq(
+	SELECT pg_tde_set_server_key_using_global_key_provider('wal_encryption_key_3', 'global_keyring');
+	INSERT INTO test_enc (x) VALUES (9), (10);
+));
+
+$node->kill9;
+
+PGTDE::poll_start($node);
+
+$stdout = $node->safe_psql('postgres', 'TABLE test_enc;');
+is( $stdout,
+	"1\n2\n3\n4\n5\n6\n7\n8\n9\n10",
+	'can read data after the server key rotation right after the restart');
+
+$stdout = $node->safe_psql('postgres',
+	'SELECT key_name FROM pg_tde_server_key_info();');
+is($stdout, 'wal_encryption_key_3',
+	'server key is the one it was rotated to');
+
 $node->stop;
 
 done_testing();
