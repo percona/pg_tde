@@ -1257,9 +1257,12 @@ GetPrincipalKey(Oid dbOid, LWLockMode lockMode)
 
 		/*
 		 * We have to write default principal key info to database keys file.
-		 * However we cannot write XLOG records about this operation as
-		 * current funcion may be invoked during server startup/recovery where
-		 * WAL writes forbidden.
+		 *
+		 * No XLOG record for the server key, as it is set on the server
+		 * start, when WAL writes are forbidden. A database needs one, or redo
+		 * of an earlier key deletion removes the file and leaves new relation
+		 * keys without their principal key. In recovery, redo of the
+		 * primary's record creates the file.
 		 */
 		if (dbOid == GLOBAL_DATA_TDE_OID)
 		{
@@ -1268,7 +1271,7 @@ GetPrincipalKey(Oid dbOid, LWLockMode lockMode)
 		}
 		else
 		{
-			pg_tde_save_principal_key(dbOid, newPrincipalKey, false);
+			pg_tde_save_principal_key(dbOid, newPrincipalKey, !RecoveryInProgress());
 			push_principal_key_to_cache(dbOid, newPrincipalKey);
 		}
 
