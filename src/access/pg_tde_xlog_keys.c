@@ -764,57 +764,114 @@ pg_tde_perform_rotate_server_key(const TDEPrincipalKey *principal_key,
 }
 #endif
 
+/*
+ * Writes a temporary WAL keys file with just the header, for
+ * pg_tde_replace_wal_key_file(). So only the rename is left for the critical
+ * section.
+ */
+static void
+pg_tde_write_tmp_wal_key_file(const TDESignedPrincipalKeyInfo *signed_key_info, char *tmp_path)
+{
+	int			fd;
+	off_t		curr_pos = 0;
+
+	snprintf(tmp_path, MAXPGPATH, "%s.r", get_wal_key_file_path());
+
+	LWLockAcquire(tde_lwlock_wal_keys(), LW_EXCLUSIVE);
+	fd = pg_tde_open_wal_key_file_write(tmp_path, signed_key_info, true, &curr_pos);
+	CloseTransientFile(fd);
+	LWLockRelease(tde_lwlock_wal_keys());
+}
+
+/*
+ * Replaces the WAL keys file with the temporary one.
+ *
+ * Returns with an exclusive tde_lwlock_wal_keys held, for the caller to update
+ * the cache under the same lock and release it.
+ */
+static void
+pg_tde_replace_wal_key_file(const char *tmp_path)
+{
+	LWLockAcquire(tde_lwlock_wal_keys(), LW_EXCLUSIVE);
+
+#ifdef FRONTEND
+	pg_tde_fe_durable_rename(tmp_path, get_wal_key_file_path());
+#else
+	durable_rename(tmp_path, get_wal_key_file_path(), ERROR);
+#endif
+}
+
 #ifndef FRONTEND
+/*
+ * Saves the server key on redo, unless there is one already.
+ */
 void
 pg_tde_save_server_key_redo(const TDESignedPrincipalKeyInfo *signed_key_info)
 {
-	int			fd;
-	off_t		curr_pos;
+	TDESignedPrincipalKeyInfo *curr_key_info;
 
 	LWLockAcquire(tde_lwlock_enc_keys(), LW_EXCLUSIVE);
-	LWLockAcquire(tde_lwlock_wal_keys(), LW_EXCLUSIVE);
 
-	fd = pg_tde_open_wal_key_file_write(get_wal_key_file_path(), signed_key_info, false, &curr_pos);
-	CloseTransientFile(fd);
+	curr_key_info = pg_tde_get_server_key_info();
 
-	LWLockRelease(tde_lwlock_wal_keys());
+	if (curr_key_info == NULL)
+	{
+		char		tmp_path[MAXPGPATH];
+
+		pg_tde_write_tmp_wal_key_file(signed_key_info, tmp_path);
+		pg_tde_replace_wal_key_file(tmp_path);
+		LWLockRelease(tde_lwlock_wal_keys());
+	}
+
+	if (curr_key_info != NULL)
+		pfree(curr_key_info);
+
 	LWLockRelease(tde_lwlock_enc_keys());
 }
 #endif
 
 /*
- * Creates the key file and saves the principal key information.
+ * Creates the WAL keys file with the given server key, replacing the existing
+ * one along with its WAL keys.
  *
- * If the file pre-exist, it truncates the file before adding principal key
- * information.
- *
- * The caller must have an EXCLUSIVE LOCK on the files before calling this function.
+ * In the backend, the caller must hold an exclusive tde_lwlock_enc_keys. Puts
+ * the key into the principal key cache as well.
  *
  * write_xlog: if true, the function will write an XLOG record about the
  * principal key addition. We may want to skip this during server recovery/startup
- * or in some other cases when WAL writes are not allowed.
+ * or in some other cases when WAL writes are not allowed. The record is
+ * flushed before the file is put in place, see PG_TDE_START_XLOG_CHANGE().
  */
 void
 pg_tde_save_server_key(const TDEPrincipalKey *principal_key, bool write_xlog)
 {
-	int			fd;
-	off_t		curr_pos = 0;
-	TDESignedPrincipalKeyInfo signed_key_Info;
+	TDESignedPrincipalKeyInfo signed_key_info;
+	char		tmp_path[MAXPGPATH];
 
-	pg_tde_sign_principal_key_info(GLOBAL_DATA_TDE_OID, &signed_key_Info, principal_key);
+	pg_tde_sign_principal_key_info(GLOBAL_DATA_TDE_OID, &signed_key_info, principal_key);
+
+	pg_tde_write_tmp_wal_key_file(&signed_key_info, tmp_path);
 
 #ifndef FRONTEND
 	if (write_xlog)
 	{
-		XLogBeginInsert();
-		XLogRegisterData((char *) &signed_key_Info, sizeof(TDESignedPrincipalKeyInfo));
-		XLogInsert(RM_TDERMGR_ID, XLOG_TDE_ADD_PRINCIPAL_KEY);
+		PG_TDE_START_XLOG_CHANGE(XLOG_TDE_ADD_PRINCIPAL_KEY,
+								 &signed_key_info, sizeof(TDESignedPrincipalKeyInfo));
+		{
+			/* Takes the lock, which can't be held while writing WAL */
+			pg_tde_replace_wal_key_file(tmp_path);
+		}
+		PG_TDE_END_XLOG_CHANGE();
 	}
+	else
+#endif
+		pg_tde_replace_wal_key_file(tmp_path);
+
+#ifndef FRONTEND
+	/* Out of the critical section, as the cache may allocate memory */
+	pg_tde_set_server_key_cache(principal_key);
 #endif
 
-	LWLockAcquire(tde_lwlock_wal_keys(), LW_EXCLUSIVE);
-	fd = pg_tde_open_wal_key_file_write(get_wal_key_file_path(), &signed_key_Info, true, &curr_pos);
-	CloseTransientFile(fd);
 	LWLockRelease(tde_lwlock_wal_keys());
 }
 
@@ -897,13 +954,18 @@ pg_tde_delete_server_key(void)
 	Assert(LWLockHeldByMeInMode(tde_lwlock_enc_keys(), LW_EXCLUSIVE));
 	Assert(pg_tde_count_wal_ranges_in_file() == 0);
 
-	XLogBeginInsert();
-	XLogRegisterData((char *) &dbOid, sizeof(Oid));
-	XLogInsert(RM_TDERMGR_ID, XLOG_TDE_DELETE_PRINCIPAL_KEY);
+	PG_TDE_START_XLOG_CHANGE(XLOG_TDE_DELETE_PRINCIPAL_KEY, &dbOid, sizeof(Oid));
+	{
+		/*
+		 * Remove whole key map file. Take the lock only now, as it can't be
+		 * held while writing WAL.
+		 */
+		LWLockAcquire(tde_lwlock_wal_keys(), LW_EXCLUSIVE);
+		durable_unlink(get_wal_key_file_path(), ERROR);
+	}
+	PG_TDE_END_XLOG_CHANGE();
 
-	/* Remove whole key map file */
-	LWLockAcquire(tde_lwlock_wal_keys(), LW_EXCLUSIVE);
-	durable_unlink(get_wal_key_file_path(), ERROR);
+	/* Out of the critical section, as the cache may allocate memory */
 	pg_tde_set_server_key_cache(NULL);
 	LWLockRelease(tde_lwlock_wal_keys());
 }
