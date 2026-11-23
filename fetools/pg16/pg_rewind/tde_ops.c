@@ -45,7 +45,7 @@ typedef struct
 
 static current_file_data current_tde_file = {0};
 
-/* Dir for an operational copy of source's tde files (_keys, etc)  */
+/* Dir for an operational copy of source's tde files (keys, etc)  */
 static char tde_tmp_source[MAXPGPATH] = "";
 static bool source_has_tde = false;
 
@@ -340,6 +340,17 @@ write_file(const char *path, char *buf, size_t size)
 }
 
 void
+create_tmp_source_dir(const char *name)
+{
+	char		path[MAXPGPATH];
+
+	snprintf(path, MAXPGPATH, "%s/%s", tde_tmp_source, name);
+
+	if (mkdir(path, pg_dir_create_mode) != 0)
+		pg_fatal("could not create temporary tde directory \"%s\": %m", path);
+}
+
+void
 write_tmp_source_file(const char *fname, char *buf, size_t size)
 {
 	char		path[MAXPGPATH];
@@ -349,6 +360,9 @@ write_tmp_source_file(const char *fname, char *buf, size_t size)
 	write_file(path, buf, size);
 }
 
+/*
+ * Copies the directory along with its subdirectories.
+ */
 static void
 copy_dir(const char *src, const char *dst)
 {
@@ -375,7 +389,14 @@ copy_dir(const char *src, const char *dst)
 		if (lstat(src_path, &fst) < 0)
 			pg_fatal("could not stat file \"%s\": %m", src_path);
 
-		if (S_ISREG(fst.st_mode))
+		if (S_ISDIR(fst.st_mode))
+		{
+			if (mkdir(dst_path, pg_dir_create_mode) != 0)
+				pg_fatal("could not create directory \"%s\": %m", dst_path);
+
+			copy_dir(src_path, dst_path);
+		}
+		else if (S_ISREG(fst.st_mode))
 		{
 			char	   *buf;
 			size_t		size;
