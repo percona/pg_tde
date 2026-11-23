@@ -465,6 +465,8 @@ tdeheap_xlog_seg_read(int fd, void *buf, size_t count, off_t offset,
 	if (readsz <= 0)
 		return readsz;
 
+	TDE_INJECTION_POINT("pg-tde-xlog-seg-read-before-decrypt");
+
 	TDEXLogCryptBuffer(buf, buf, count, offset, tli, segno, segSize);
 
 	return readsz;
