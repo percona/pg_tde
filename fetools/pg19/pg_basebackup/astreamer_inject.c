@@ -252,6 +252,7 @@ astreamer_inject_file(astreamer *streamer, char *pathname, char *data,
 typedef struct astreamer_pg_tde_injector
 {
 	astreamer	base;
+	const char *basepath;
 	bool		skip_file;
 	bool		encrypted_wal;
 } astreamer_pg_tde_injector;
@@ -270,7 +271,8 @@ static const astreamer_ops astreamer_pg_tde_injector_ops = {
 };
 
 astreamer *
-astreamer_pg_tde_injector_new(astreamer *next, bool encrypted_wal)
+astreamer_pg_tde_injector_new(astreamer *next, const char *basepath,
+							  bool encrypted_wal)
 {
 	astreamer_pg_tde_injector *streamer;
 
@@ -278,9 +280,41 @@ astreamer_pg_tde_injector_new(astreamer *next, bool encrypted_wal)
 	*((const astreamer_ops **) &streamer->base.bbs_ops) =
 		&astreamer_pg_tde_injector_ops;
 	streamer->base.bbs_next = next;
+	streamer->basepath = basepath;
 	streamer->encrypted_wal = encrypted_wal;
 
 	return &streamer->base;
+}
+
+/*
+ * Removes the key directories of databases from pg_tde the user has copied to
+ * the target for the server key. They may be stale by now, and the backup
+ * brings them from the source anyway.
+ */
+static void
+remove_pg_tde_key_dirs(const char *tde_dir)
+{
+	char	  **names;
+
+	names = pgfnames(tde_dir);
+	if (names == NULL)
+		pg_fatal("could not read directory \"%s\"", tde_dir);
+
+	for (char **name = names; *name != NULL; name++)
+	{
+		char		path[MAXPGPATH];
+		struct stat st;
+
+		snprintf(path, sizeof(path), "%s/%s", tde_dir, *name);
+
+		if (lstat(path, &st) != 0)
+			pg_fatal("could not stat file \"%s\": %m", path);
+
+		if (S_ISDIR(st.st_mode) && !rmtree(path, true))
+			pg_fatal("could not remove directory \"%s\"", path);
+	}
+
+	pgfnames_cleanup(names);
 }
 
 static void
@@ -319,6 +353,12 @@ astreamer_pg_tde_injector_content(astreamer *streamer,
 					  strcmp(member->pathname, "pg_tde/") == 0) &&
 					 mystreamer->encrypted_wal)
 			{
+				char		tde_dir[MAXPGPATH];
+
+				snprintf(tde_dir, sizeof(tde_dir), "%s/pg_tde",
+						 mystreamer->basepath);
+				remove_pg_tde_key_dirs(tde_dir);
+
 				mystreamer->skip_file = true;
 				return;
 			}
