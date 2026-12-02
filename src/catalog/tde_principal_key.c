@@ -20,12 +20,16 @@
 #include "access/xlog.h"
 #include "access/xloginsert.h"
 #include "catalog/pg_database.h"
+#if PG_VERSION_NUM < 190000
+#include "commands/dbcommands.h"
+#endif
 #include "common/relpath.h"
 #include "miscadmin.h"
 #include "storage/fd.h"
 #include "utils/builtins.h"
 #include "utils/fmgroids.h"
 #include "utils/guc.h"
+#include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/palloc.h"
 #include "utils/timestamp.h"
@@ -46,6 +50,7 @@
 #include "access/tableam.h"
 #include "funcapi.h"
 #include "lib/dshash.h"
+#include "storage/lmgr.h"
 #include "storage/lwlock.h"
 #include "storage/shmem.h"
 #include "pg_tde_guc.h"
@@ -96,7 +101,9 @@ static void clear_principal_key_cache(Oid databaseId);
 static inline dshash_table *get_principal_key_hash(void);
 static TDEPrincipalKey *get_principal_key_from_cache(Oid dbOid);
 static bool pg_tde_is_same_principal_key(TDEPrincipalKey *a, TDEPrincipalKey *b);
-static void pg_tde_update_default_principal_key_everywhere(TDEPrincipalKey *oldKey, TDEPrincipalKey *newKey);
+static List *pg_tde_lock_and_list_databases(LOCKMODE lockmode);
+static void pg_tde_unlock_databases(LOCKMODE lockmode);
+static void pg_tde_update_default_principal_key_everywhere(TDEPrincipalKey *oldKey, TDEPrincipalKey *newKey, List *dbs);
 static void push_principal_key_to_cache(Oid databaseId, TDEPrincipalKey *principalKey);
 static Datum pg_tde_get_key_info(PG_FUNCTION_ARGS, Oid dbOid);
 static TDEPrincipalKey *get_principal_key_from_keyring(Oid dbOid);
@@ -647,6 +654,7 @@ pg_tde_set_principal_key_internal(Oid providerOid,
 {
 	TDEPrincipalKey *existingDefaultKey = NULL;
 	TDEPrincipalKey existingKeyCopy;
+	List	   *dbs = NIL;
 
 	if (providerOid == GLOBAL_DATA_TDE_OID && !superuser())
 		ereport(ERROR,
@@ -679,6 +687,8 @@ pg_tde_set_principal_key_internal(Oid providerOid,
 
 	if (dbOid == DEFAULT_DATA_TDE_OID)
 	{
+		dbs = pg_tde_lock_and_list_databases(ShareRowExclusiveLock);
+
 		/* Do we already have a default key? If yes, look up the name of it */
 		LWLockAcquire(tde_lwlock_enc_keys(), LW_SHARED);
 		existingDefaultKey = GetPrincipalKeyNoDefault(dbOid, LW_SHARED);
@@ -712,9 +722,15 @@ pg_tde_set_principal_key_internal(Oid providerOid,
 		LWLockAcquire(tde_lwlock_enc_keys(), LW_EXCLUSIVE);
 		newDefaultKey = GetPrincipalKeyNoDefault(dbOid, LW_EXCLUSIVE);
 
-		pg_tde_update_default_principal_key_everywhere(&existingKeyCopy, newDefaultKey);
+		pg_tde_update_default_principal_key_everywhere(&existingKeyCopy, newDefaultKey, dbs);
 
 		LWLockRelease(tde_lwlock_enc_keys());
+	}
+
+	if (dbOid == DEFAULT_DATA_TDE_OID)
+	{
+		pg_tde_unlock_databases(ShareRowExclusiveLock);
+		list_free(dbs);
 	}
 }
 
@@ -808,17 +824,17 @@ pg_tde_delete_key(PG_FUNCTION_ARGS)
 Datum
 pg_tde_delete_default_key(PG_FUNCTION_ARGS)
 {
-	HeapTuple	tuple;
-	SysScanDesc scan;
-	Relation	rel;
 	TDEPrincipalKey *principal_key;
 	TDEPrincipalKey *default_principal_key;
+	List	   *all_dbs;
 	List	   *dbs = NIL;
 
 	if (!superuser())
 		ereport(ERROR,
 				errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
 				errmsg("must be superuser to access global key providers"));
+
+	all_dbs = pg_tde_lock_and_list_databases(ShareRowExclusiveLock);
 
 	LWLockAcquire(tde_lwlock_enc_keys(), LW_EXCLUSIVE);
 
@@ -828,18 +844,8 @@ pg_tde_delete_default_key(PG_FUNCTION_ARGS)
 
 	ereport(LOG, errmsg("Deleting default principal key [%s]", default_principal_key->keyInfo.name));
 
-	/*
-	 * Take row exclusive lock, as we do not want anybody to create/drop a
-	 * database in parallel. If it happens, its not the end of the world, but
-	 * not ideal.
-	 */
-	rel = table_open(DatabaseRelationId, RowExclusiveLock);
-	scan = systable_beginscan(rel, 0, false, NULL, 0, NULL);
-
-	while (HeapTupleIsValid(tuple = systable_getnext(scan)))
+	foreach_oid(dbOid, all_dbs)
 	{
-		Oid			dbOid = ((Form_pg_database) GETSTRUCT(tuple))->oid;
-
 		principal_key = GetPrincipalKeyNoDefault(dbOid, LW_EXCLUSIVE);
 
 		/* Check if database uses default principalkey */
@@ -890,15 +896,14 @@ pg_tde_delete_default_key(PG_FUNCTION_ARGS)
 		clear_principal_key_cache(dbOid);
 	}
 
-	systable_endscan(scan);
-	table_close(rel, RowExclusiveLock);
-
 	/* No databases use default principal key, so we can delete it */
 	pg_tde_delete_principal_key(DEFAULT_DATA_TDE_OID);
 	clear_principal_key_cache(DEFAULT_DATA_TDE_OID);
 
 	LWLockRelease(tde_lwlock_enc_keys());
+	pg_tde_unlock_databases(ShareRowExclusiveLock);
 
+	list_free(all_dbs);
 	list_free(dbs);
 
 	PG_RETURN_VOID();
@@ -1219,48 +1224,79 @@ pg_tde_principal_key_configured(Oid databaseId)
 	return principalKey != NULL;
 }
 
+/*
+ * Returns the oids of all databases.
+ *
+ * Must not be called while holding tde_lwlock_enc_keys. Reading pg_database
+ * may need buffer I/O, and pg_tde smgr takes that lock to look up the relation
+ * key, so scanning under the lock could deadlock.
+ */
+static List *
+pg_tde_lock_and_list_databases(LOCKMODE lockmode)
+{
+	Relation	rel;
+	SysScanDesc scan;
+	HeapTuple	tuple;
+	List	   *dbs = NIL;
+
+	Assert(!LWLockHeldByMe(tde_lwlock_enc_keys()));
+
+	rel = table_open(DatabaseRelationId, lockmode);
+	scan = systable_beginscan(rel, 0, false, NULL, 0, NULL);
+
+	while (HeapTupleIsValid(tuple = systable_getnext(scan)))
+	{
+		Form_pg_database database = (Form_pg_database) GETSTRUCT(tuple);
+
+		dbs = lappend_oid(dbs, database->oid);
+	}
+
+	systable_endscan(scan);
+	table_close(rel, NoLock);
+
+	return dbs;
+}
+
+static void
+pg_tde_unlock_databases(LOCKMODE lockmode)
+{
+	UnlockRelationOid(DatabaseRelationId, lockmode);
+}
+
 bool
 pg_tde_is_provider_used(Oid databaseOid, Oid providerId)
 {
 	bool		is_global = (databaseOid == GLOBAL_DATA_TDE_OID);
 	bool		is_default = (databaseOid == DEFAULT_DATA_TDE_OID);
-
-	LWLockAcquire(tde_lwlock_enc_keys(), LW_EXCLUSIVE);
+	TDEPrincipalKey *principal_key;
+	bool		used;
 
 	if (is_global || is_default)
 	{
-		HeapTuple	tuple;
-		SysScanDesc scan;
-		Relation	rel;
-		TDEPrincipalKey *principal_key;
-		bool		used;
+		List	   *dbs = pg_tde_lock_and_list_databases(AccessShareLock);
+
+		LWLockAcquire(tde_lwlock_enc_keys(), LW_EXCLUSIVE);
 
 		/* First verify that the global/default oid doesn't use it */
 
 		principal_key = GetPrincipalKeyNoDefault(GLOBAL_DATA_TDE_OID, LW_EXCLUSIVE);
 		if (principal_key != NULL && providerId == principal_key->keyInfo.keyringId)
 		{
-			LWLockRelease(tde_lwlock_enc_keys());
-			return true;
+			used = true;
+			goto cleanup;
 		}
 
 		principal_key = GetPrincipalKeyNoDefault(DEFAULT_DATA_TDE_OID, LW_EXCLUSIVE);
 		if (principal_key != NULL && providerId == principal_key->keyInfo.keyringId)
 		{
-			LWLockRelease(tde_lwlock_enc_keys());
-			return true;
+			used = true;
+			goto cleanup;
 		}
 
 		/* We have to verify that it isn't currently used by any database */
-
-		rel = table_open(DatabaseRelationId, AccessShareLock);
-		scan = systable_beginscan(rel, 0, false, NULL, 0, NULL);
-
 		used = false;
-		while (HeapTupleIsValid(tuple = systable_getnext(scan)))
+		foreach_oid(dbOid, dbs)
 		{
-			Oid			dbOid = ((Form_pg_database) GETSTRUCT(tuple))->oid;
-
 			principal_key = GetPrincipalKeyNoDefault(dbOid, LW_EXCLUSIVE);
 			if (principal_key && principal_key->keyInfo.keyringId == providerId)
 			{
@@ -1269,9 +1305,10 @@ pg_tde_is_provider_used(Oid databaseOid, Oid providerId)
 			}
 		}
 
-		systable_endscan(scan);
-		table_close(rel, AccessShareLock);
+cleanup:
 		LWLockRelease(tde_lwlock_enc_keys());
+		pg_tde_unlock_databases(AccessShareLock);
+		list_free(dbs);
 
 		return used;
 	}
@@ -1279,8 +1316,10 @@ pg_tde_is_provider_used(Oid databaseOid, Oid providerId)
 	{
 		/* database local provider, just verify that it isn't currently active */
 
-		TDEPrincipalKey *principal_key = GetPrincipalKeyNoDefault(databaseOid, LW_EXCLUSIVE);
-		bool		used = principal_key != NULL && providerId == principal_key->keyInfo.keyringId;
+		LWLockAcquire(tde_lwlock_enc_keys(), LW_EXCLUSIVE);
+
+		principal_key = GetPrincipalKeyNoDefault(databaseOid, LW_EXCLUSIVE);
+		used = principal_key != NULL && providerId == principal_key->keyInfo.keyringId;
 
 		LWLockRelease(tde_lwlock_enc_keys());
 		return used;
@@ -1297,12 +1336,12 @@ void
 pg_tde_verify_provider_keys_in_use(GenericKeyring *modified_provider)
 {
 	TDESignedPrincipalKeyInfo *existing_principal_key;
-	HeapTuple	tuple;
-	SysScanDesc scan;
-	Relation	rel;
+	List	   *dbs;
 
 	Assert(modified_provider);
 	Assert(modified_provider->keyring_id);
+
+	dbs = pg_tde_lock_and_list_databases(AccessShareLock);
 
 	LWLockAcquire(tde_lwlock_enc_keys(), LW_EXCLUSIVE);
 
@@ -1346,15 +1385,15 @@ pg_tde_verify_provider_keys_in_use(GenericKeyring *modified_provider)
 	if (existing_principal_key)
 		pfree(existing_principal_key);
 
-	/* Check all databases for usage of keys from this key provider. */
-	rel = table_open(DatabaseRelationId, AccessShareLock);
-	scan = systable_beginscan(rel, 0, false, NULL, 0, NULL);
-
-	while (HeapTupleIsValid(tuple = systable_getnext(scan)))
+	/*
+	 * Check all databases for usage of keys from this key provider.
+	 *
+	 * The errors release tde_lwlock_enc_keys before get_database_name(), as
+	 * it may read pg_database. See pg_tde_lock_and_list_databases().
+	 */
+	foreach_oid(dbOid, dbs)
 	{
-		Form_pg_database database = (Form_pg_database) GETSTRUCT(tuple);
-
-		existing_principal_key = pg_tde_get_principal_key_info(database->oid);
+		existing_principal_key = pg_tde_get_principal_key_info(dbOid);
 		if (existing_principal_key != NULL &&
 			existing_principal_key->data.keyringId == modified_provider->keyring_id)
 		{
@@ -1365,25 +1404,28 @@ pg_tde_verify_provider_keys_in_use(GenericKeyring *modified_provider)
 			proposed_key = KeyringGetKey(modified_provider, key_name, &return_code);
 			if (return_code != KEYRING_CODE_SUCCESS)
 			{
+				LWLockRelease(tde_lwlock_enc_keys());
 				ereport(ERROR,
 						errmsg("failed to retreive \"%s\" key used by database \"%s\" from modified key provider \"%s\"",
-							   key_name, database->datname.data, modified_provider->provider_name),
+							   key_name, get_database_name(dbOid), modified_provider->provider_name),
 						errdetail("%s", KeyringErrorCodeToString(return_code)));
 			}
 
 			if (!proposed_key)
 			{
+				LWLockRelease(tde_lwlock_enc_keys());
 				ereport(ERROR,
 						errcode(ERRCODE_NO_DATA_FOUND),
 						errmsg("key \"%s\" used by database \"%s\" not found in modified key provider \"%s\"",
-							   key_name, database->datname.data, modified_provider->provider_name));
+							   key_name, get_database_name(dbOid), modified_provider->provider_name));
 			}
 
 			if (!pg_tde_verify_principal_key_info(existing_principal_key, proposed_key))
 			{
+				LWLockRelease(tde_lwlock_enc_keys());
 				ereport(ERROR,
 						errmsg("key \"%s\" from modified key provider \"%s\" does not match existing key used by database \"%s\"",
-							   key_name, modified_provider->provider_name, database->datname.data));
+							   key_name, modified_provider->provider_name, get_database_name(dbOid)));
 			}
 
 			pfree(proposed_key);
@@ -1392,10 +1434,11 @@ pg_tde_verify_provider_keys_in_use(GenericKeyring *modified_provider)
 		if (existing_principal_key)
 			pfree(existing_principal_key);
 	}
-	systable_endscan(scan);
-	table_close(rel, AccessShareLock);
 
 	LWLockRelease(tde_lwlock_enc_keys());
+	pg_tde_unlock_databases(AccessShareLock);
+
+	list_free(dbs);
 }
 
 static bool
@@ -1432,11 +1475,8 @@ pg_tde_rotate_default_key_for_database(Oid dbOid, TDEPrincipalKey *oldKey, TDEPr
  * Caller should hold an exclusive tde_lwlock_enc_keys lock.
  */
 static void
-pg_tde_update_default_principal_key_everywhere(TDEPrincipalKey *oldKey, TDEPrincipalKey *newKey)
+pg_tde_update_default_principal_key_everywhere(TDEPrincipalKey *oldKey, TDEPrincipalKey *newKey, List *dbs)
 {
-	HeapTuple	tuple;
-	SysScanDesc scan;
-	Relation	rel;
 	TDEPrincipalKey *principal_key;
 
 	/* First check the global oid */
@@ -1447,27 +1487,14 @@ pg_tde_update_default_principal_key_everywhere(TDEPrincipalKey *oldKey, TDEPrinc
 		pg_tde_rotate_default_key_for_database(GLOBAL_DATA_TDE_OID, principal_key, newKey);
 	}
 
-	/*
-	 * Take row exclusive lock, as we do not want anybody to create/drop a
-	 * database in parallel. If it happens, its not the end of the world, but
-	 * not ideal
-	 */
-	rel = table_open(DatabaseRelationId, RowExclusiveLock);
-	scan = systable_beginscan(rel, 0, false, NULL, 0, NULL);
-
-	while (HeapTupleIsValid(tuple = systable_getnext(scan)))
+	foreach_oid(dbOid, dbs)
 	{
-		Oid			dbOid = ((Form_pg_database) GETSTRUCT(tuple))->oid;
-
 		principal_key = GetPrincipalKeyNoDefault(dbOid, LW_EXCLUSIVE);
 		if (pg_tde_is_same_principal_key(oldKey, principal_key))
 		{
 			pg_tde_rotate_default_key_for_database(dbOid, principal_key, newKey);
 		}
 	}
-
-	systable_endscan(scan);
-	table_close(rel, RowExclusiveLock);
 }
 
 static bool

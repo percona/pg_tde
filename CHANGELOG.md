@@ -16,6 +16,7 @@
 - Fix crash in pg_tde_key_info(), pg_tde_server_key_info() and pg_tde_default_key_info() when the key provider of the key is missing ([PG-3004](https://perconadev.atlassian.net/browse/PG-3004))
 - Escape key names in Vault request URLs and reject key names with empty, "." or ".." segments, so a key name always refers to a path inside the configured mount. Users using such URLs have to use pg_tde_change_key_provider to repair their configuration. ([PG-2948](https://perconadev.atlassian.net/browse/PG-2948))
 - Do not silently truncate long Vault request URLs ([PG-2947](https://perconadev.atlassian.net/browse/PG-2947))
+- Fix deadlock where setting or deleting the default key, changing a key provider or deleting a global key provider hung, along with all new connections to encrypted databases, if it had to write out a dirty page of an encrypted table ([PG-3008](https://perconadev.atlassian.net/browse/PG-3008))
 
 ## 2.3.0
 
