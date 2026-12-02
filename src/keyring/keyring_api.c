@@ -47,13 +47,7 @@ KeyringGetKey(GenericKeyring *keyring, const char *key_name, KeyringReturnCode *
 {
 	KeyData    *key;
 
-	if (keyring->type == UNKNOWN_KEY_PROVIDER)
-	{
-		ereport(WARNING,
-				errmsg("key provider of type %d not registered", keyring->type));
-		*returnCode = KEYRING_CODE_INVALID_PROVIDER;
-		return NULL;
-	}
+	Assert(keyring->type != UNKNOWN_KEY_PROVIDER);
 
 	key = provider_types[keyring->type].get_key(keyring, key_name, returnCode);
 
@@ -124,13 +118,9 @@ KeyringGenerateNewKey(unsigned key_len)
 KeyData *
 KeyringGenerateNewKeyAndStore(GenericKeyring *keyring, const char *key_name, unsigned key_len)
 {
-	KeyData    *key;
+	KeyData    *key = KeyringGenerateNewKey(key_len);
 
-	if (keyring->type == UNKNOWN_KEY_PROVIDER)
-		ereport(ERROR,
-				errmsg("Key provider of type %d not registered", keyring->type));
-
-	key = KeyringGenerateNewKey(key_len);
+	Assert(keyring->type != UNKNOWN_KEY_PROVIDER);
 
 	provider_types[keyring->type].set_key(keyring, key_name, key);
 
@@ -140,9 +130,7 @@ KeyringGenerateNewKeyAndStore(GenericKeyring *keyring, const char *key_name, uns
 void
 KeyringValidate(GenericKeyring *keyring)
 {
-	if (keyring->type == UNKNOWN_KEY_PROVIDER)
-		ereport(ERROR,
-				errmsg("Key provider of type %d not registered", keyring->type));
+	Assert(keyring->type != UNKNOWN_KEY_PROVIDER);
 
 	provider_types[keyring->type].validate(keyring);
 }
@@ -154,8 +142,6 @@ KeyringErrorCodeToString(KeyringReturnCode code)
 	{
 		case KEYRING_CODE_SUCCESS:
 			return "Success";
-		case KEYRING_CODE_INVALID_PROVIDER:
-			return "Invalid key";
 		case KEYRING_CODE_RESOURCE_NOT_AVAILABLE:
 			return "Resource not available";
 		case KEYRING_CODE_INVALID_RESPONSE:
