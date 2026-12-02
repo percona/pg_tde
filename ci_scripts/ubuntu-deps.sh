@@ -2,8 +2,10 @@
 
 set -e
 
+sudo apt-get update
+sudo apt-get install patch
+
 if [ "$1" = format ]; then
-    sudo apt-get update
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y software-properties-common
     sudo DEBIAN_FRONTEND=noninteractive bash -c "$(wget -O - https://apt.llvm.org/llvm.sh)" -- 22
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y clang-format-22

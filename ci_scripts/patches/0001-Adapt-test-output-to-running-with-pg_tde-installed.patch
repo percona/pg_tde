@@ -1,0 +1,236 @@
+From 7ed4cb0f67deecc94cdb4c20f3f480027f8c9ec9 Mon Sep 17 00:00:00 2001
+From: Andreas Karlsson <andreas.karlsson@percona.com>
+Date: Wed, 2 Dec 2026 12:13:04 +0100
+Subject: [PATCH] Adapt test output to running with pg_tde installed
+
+Since the pg_tde CI wants to be able to run the whole pg_regress test
+suite with pg_tde installed we need to adapt some of the expected output
+files for changes caused by the extension being installed.
+---
+ src/test/regress/expected/create_am.out     | 11 +--
+ src/test/regress/expected/create_index.out  | 16 +++-
+ src/test/regress/expected/event_trigger.out |  4 +-
+ src/test/regress/expected/psql.out          | 96 +++++++++++----------
+ 4 files changed, 71 insertions(+), 56 deletions(-)
+
+diff --git a/src/test/regress/expected/create_am.out b/src/test/regress/expected/create_am.out
+index c1a95157251..822600ef23a 100644
+--- a/src/test/regress/expected/create_am.out
++++ b/src/test/regress/expected/create_am.out
+@@ -129,11 +129,12 @@ ERROR:  function int4in(internal) does not exist
+ CREATE ACCESS METHOD bogus TYPE TABLE HANDLER bthandler;
+ ERROR:  function bthandler must return type table_am_handler
+ SELECT amname, amhandler, amtype FROM pg_am where amtype = 't' ORDER BY 1, 2;
+- amname |      amhandler       | amtype 
+---------+----------------------+--------
+- heap   | heap_tableam_handler | t
+- heap2  | heap_tableam_handler | t
+-(2 rows)
++  amname  |        amhandler         | amtype 
++----------+--------------------------+--------
++ heap     | heap_tableam_handler     | t
++ heap2    | heap_tableam_handler     | t
++ tde_heap | _pg_tde.pg_tdeam_handler | t
++(3 rows)
+ 
+ -- First create tables employing the new AM using USING
+ -- plain CREATE TABLE
+diff --git a/src/test/regress/expected/create_index.out b/src/test/regress/expected/create_index.out
+index 389f9ededbe..d98b9366392 100644
+--- a/src/test/regress/expected/create_index.out
++++ b/src/test/regress/expected/create_index.out
+@@ -2758,9 +2758,11 @@ WHERE classid = 'pg_class'::regclass AND
+  index concur_reindex_ind3                | table concur_reindex_tab                                   | a
+  index concur_reindex_ind4                | column c1 of table concur_reindex_tab                      | a
+  index concur_reindex_ind4                | column c2 of table concur_reindex_tab                      | a
++ materialized view concur_reindex_matview | access method tde_heap                                     | n
+  materialized view concur_reindex_matview | schema public                                              | n
++ table concur_reindex_tab                 | access method tde_heap                                     | n
+  table concur_reindex_tab                 | schema public                                              | n
+-(8 rows)
++(10 rows)
+ 
+ REINDEX INDEX CONCURRENTLY concur_reindex_ind1;
+ REINDEX TABLE CONCURRENTLY concur_reindex_tab;
+@@ -2785,9 +2787,11 @@ WHERE classid = 'pg_class'::regclass AND
+  index concur_reindex_ind3                | table concur_reindex_tab                                   | a
+  index concur_reindex_ind4                | column c1 of table concur_reindex_tab                      | a
+  index concur_reindex_ind4                | column c2 of table concur_reindex_tab                      | a
++ materialized view concur_reindex_matview | access method tde_heap                                     | n
+  materialized view concur_reindex_matview | schema public                                              | n
++ table concur_reindex_tab                 | access method tde_heap                                     | n
+  table concur_reindex_tab                 | schema public                                              | n
+-(8 rows)
++(10 rows)
+ 
+ -- Check that comments are preserved
+ CREATE TABLE testcomment (i int);
+@@ -3006,11 +3010,13 @@ WHERE classid = 'pg_class'::regclass AND
+  table concur_reindex_part                | schema public                              | n
+  table concur_reindex_part_0              | schema public                              | n
+  table concur_reindex_part_0              | table concur_reindex_part                  | a
++ table concur_reindex_part_0_1            | access method tde_heap                     | n
+  table concur_reindex_part_0_1            | schema public                              | n
+  table concur_reindex_part_0_1            | table concur_reindex_part_0                | a
++ table concur_reindex_part_0_2            | access method tde_heap                     | n
+  table concur_reindex_part_0_2            | schema public                              | n
+  table concur_reindex_part_0_2            | table concur_reindex_part_0                | a
+-(19 rows)
++(21 rows)
+ 
+ REINDEX INDEX CONCURRENTLY concur_reindex_part_index_0_1;
+ REINDEX INDEX CONCURRENTLY concur_reindex_part_index_0_2;
+@@ -3058,11 +3064,13 @@ WHERE classid = 'pg_class'::regclass AND
+  table concur_reindex_part                | schema public                              | n
+  table concur_reindex_part_0              | schema public                              | n
+  table concur_reindex_part_0              | table concur_reindex_part                  | a
++ table concur_reindex_part_0_1            | access method tde_heap                     | n
+  table concur_reindex_part_0_1            | schema public                              | n
+  table concur_reindex_part_0_1            | table concur_reindex_part_0                | a
++ table concur_reindex_part_0_2            | access method tde_heap                     | n
+  table concur_reindex_part_0_2            | schema public                              | n
+  table concur_reindex_part_0_2            | table concur_reindex_part_0                | a
+-(19 rows)
++(21 rows)
+ 
+ SELECT relid, parentrelid, level FROM pg_partition_tree('concur_reindex_part_index')
+   ORDER BY relid, level;
+diff --git a/src/test/regress/expected/event_trigger.out b/src/test/regress/expected/event_trigger.out
+index f57e8ffa7a5..913a4c243ad 100644
+--- a/src/test/regress/expected/event_trigger.out
++++ b/src/test/regress/expected/event_trigger.out
+@@ -796,9 +796,11 @@ SELECT
+       evtname      |              descr              |     type      |    object_names     | object_args |                         ident                          
+ -------------------+---------------------------------+---------------+---------------------+-------------+--------------------------------------------------------
+  end_rls_command   | event trigger end_rls_command   | event trigger | {end_rls_command}   | {}          | ("event trigger",,end_rls_command,end_rls_command)
++ pg_tde_ddl_end    | event trigger pg_tde_ddl_end    | event trigger | {pg_tde_ddl_end}    | {}          | ("event trigger",,pg_tde_ddl_end,pg_tde_ddl_end)
++ pg_tde_ddl_start  | event trigger pg_tde_ddl_start  | event trigger | {pg_tde_ddl_start}  | {}          | ("event trigger",,pg_tde_ddl_start,pg_tde_ddl_start)
+  sql_drop_command  | event trigger sql_drop_command  | event trigger | {sql_drop_command}  | {}          | ("event trigger",,sql_drop_command,sql_drop_command)
+  start_rls_command | event trigger start_rls_command | event trigger | {start_rls_command} | {}          | ("event trigger",,start_rls_command,start_rls_command)
+-(3 rows)
++(5 rows)
+ 
+ DROP EVENT TRIGGER start_rls_command;
+ DROP EVENT TRIGGER end_rls_command;
+diff --git a/src/test/regress/expected/psql.out b/src/test/regress/expected/psql.out
+index e8605dd041f..3ca17fa8887 100644
+--- a/src/test/regress/expected/psql.out
++++ b/src/test/regress/expected/psql.out
+@@ -5203,31 +5203,33 @@ Indexes:
+ -- check printing info about access methods
+ \dA
+ List of access methods
+-  Name  | Type  
+---------+-------
+- brin   | Index
+- btree  | Index
+- gin    | Index
+- gist   | Index
+- hash   | Index
+- heap   | Table
+- heap2  | Table
+- spgist | Index
+-(8 rows)
++   Name   | Type  
++----------+-------
++ brin     | Index
++ btree    | Index
++ gin      | Index
++ gist     | Index
++ hash     | Index
++ heap     | Table
++ heap2    | Table
++ spgist   | Index
++ tde_heap | Table
++(9 rows)
+ 
+ \dA *
+ List of access methods
+-  Name  | Type  
+---------+-------
+- brin   | Index
+- btree  | Index
+- gin    | Index
+- gist   | Index
+- hash   | Index
+- heap   | Table
+- heap2  | Table
+- spgist | Index
+-(8 rows)
++   Name   | Type  
++----------+-------
++ brin     | Index
++ btree    | Index
++ gin      | Index
++ gist     | Index
++ hash     | Index
++ heap     | Table
++ heap2    | Table
++ spgist   | Index
++ tde_heap | Table
++(9 rows)
+ 
+ \dA h*
+ List of access methods
+@@ -5252,32 +5254,34 @@ List of access methods
+ 
+ \dA: extra argument "bar" ignored
+ \dA+
+-                             List of access methods
+-  Name  | Type  |       Handler        |              Description               
+---------+-------+----------------------+----------------------------------------
+- brin   | Index | brinhandler          | block range index (BRIN) access method
+- btree  | Index | bthandler            | b-tree index access method
+- gin    | Index | ginhandler           | GIN index access method
+- gist   | Index | gisthandler          | GiST index access method
+- hash   | Index | hashhandler          | hash index access method
+- heap   | Table | heap_tableam_handler | heap table access method
+- heap2  | Table | heap_tableam_handler | 
+- spgist | Index | spghandler           | SP-GiST index access method
+-(8 rows)
++                                List of access methods
++   Name   | Type  |         Handler          |              Description               
++----------+-------+--------------------------+----------------------------------------
++ brin     | Index | brinhandler              | block range index (BRIN) access method
++ btree    | Index | bthandler                | b-tree index access method
++ gin      | Index | ginhandler               | GIN index access method
++ gist     | Index | gisthandler              | GiST index access method
++ hash     | Index | hashhandler              | hash index access method
++ heap     | Table | heap_tableam_handler     | heap table access method
++ heap2    | Table | heap_tableam_handler     | 
++ spgist   | Index | spghandler               | SP-GiST index access method
++ tde_heap | Table | _pg_tde.pg_tdeam_handler | tde_heap table access method
++(9 rows)
+ 
+ \dA+ *
+-                             List of access methods
+-  Name  | Type  |       Handler        |              Description               
+---------+-------+----------------------+----------------------------------------
+- brin   | Index | brinhandler          | block range index (BRIN) access method
+- btree  | Index | bthandler            | b-tree index access method
+- gin    | Index | ginhandler           | GIN index access method
+- gist   | Index | gisthandler          | GiST index access method
+- hash   | Index | hashhandler          | hash index access method
+- heap   | Table | heap_tableam_handler | heap table access method
+- heap2  | Table | heap_tableam_handler | 
+- spgist | Index | spghandler           | SP-GiST index access method
+-(8 rows)
++                                List of access methods
++   Name   | Type  |         Handler          |              Description               
++----------+-------+--------------------------+----------------------------------------
++ brin     | Index | brinhandler              | block range index (BRIN) access method
++ btree    | Index | bthandler                | b-tree index access method
++ gin      | Index | ginhandler               | GIN index access method
++ gist     | Index | gisthandler              | GiST index access method
++ hash     | Index | hashhandler              | hash index access method
++ heap     | Table | heap_tableam_handler     | heap table access method
++ heap2    | Table | heap_tableam_handler     | 
++ spgist   | Index | spghandler               | SP-GiST index access method
++ tde_heap | Table | _pg_tde.pg_tdeam_handler | tde_heap table access method
++(9 rows)
+ 
+ \dA+ h*
+                      List of access methods
+-- 
+2.43.0
+
