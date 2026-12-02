@@ -26,10 +26,6 @@
 #include "catalog/tde_keyring.h"
 #include "catalog/tde_principal_key.h"
 #include "encryption/enc_aes.h"
-#include "keyring/keyring_api.h"
-#include "keyring/keyring_file.h"
-#include "keyring/keyring_kmip.h"
-#include "keyring/keyring_vault.h"
 #include "pg_tde.h"
 #include "pg_tde_event_capture.h"
 #include "pg_tde_guc.h"
@@ -118,9 +114,6 @@ _PG_init(void)
 	AesInit();
 	TdeGucInit();
 	TdeEventCaptureInit();
-	InstallFileKeyring();
-	InstallVaultV2Keyring();
-	InstallKmipKeyring();
 	RegisterTdeRmgr();
 	RegisterStorageMgr();
 

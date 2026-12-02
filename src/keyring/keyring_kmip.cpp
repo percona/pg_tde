@@ -7,7 +7,6 @@ extern "C"
 {
 #include "postgres.h"
 
-#include "keyring/keyring_api.h"
 #include "keyring/keyring_kmip.h"
 
 #ifdef FRONTEND
@@ -77,9 +76,9 @@ kmip_connect(KmipKeyring *kmip_keyring)
 }
 } /* namespace */
 
-static void
-kmip_set_key(GenericKeyring *keyring, const char *key_name,
-             const KeyData *key)
+void
+keyring_kmip_set_key(GenericKeyring *keyring, const char *key_name,
+                     const KeyData *key)
 {
 	KmipKeyring *kmip_keyring = (KmipKeyring *)keyring;
 
@@ -95,9 +94,9 @@ kmip_set_key(GenericKeyring *keyring, const char *key_name,
 	    });
 }
 
-static KeyData *
-kmip_get_key(GenericKeyring *keyring, const char *key_name,
-             KeyringReturnCode *return_code)
+KeyData *
+keyring_kmip_get_key(GenericKeyring *keyring, const char *key_name,
+                     KeyringReturnCode *return_code)
 {
 	KmipKeyring *kmip_keyring = (KmipKeyring *)keyring;
 	unsigned char keydata[MAX_KEY_DATA_SIZE];
@@ -172,23 +171,11 @@ kmip_get_key(GenericKeyring *keyring, const char *key_name,
 	return key;
 }
 
-static void
-kmip_validate(GenericKeyring *keyring)
+void
+keyring_kmip_validate(GenericKeyring *keyring)
 {
 	KmipKeyring *kmip_keyring = (KmipKeyring *)keyring;
 
 	kmip_run(ERROR, "could not connect to KMIP server",
 	         [&] { auto kmip = kmip_connect(kmip_keyring); });
-}
-
-static const TDEKeyringRoutine keyringKmipRoutine = {
-    .keyring_get_key = kmip_get_key,
-    .keyring_store_key = kmip_set_key,
-    .keyring_validate = kmip_validate,
-};
-
-void
-InstallKmipKeyring()
-{
-	RegisterKeyProviderType(&keyringKmipRoutine, KMIP_KEY_PROVIDER);
 }

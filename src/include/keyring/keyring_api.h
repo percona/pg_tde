@@ -41,13 +41,6 @@ typedef struct GenericKeyring
 													 * string */
 } GenericKeyring;
 
-typedef struct TDEKeyringRoutine
-{
-	KeyData    *(*keyring_get_key) (GenericKeyring *keyring, const char *key_name, KeyringReturnCode *returnCode);
-	void		(*keyring_store_key) (GenericKeyring *keyring, const char *key_name, const KeyData *key);
-	void		(*keyring_validate) (GenericKeyring *keyring);
-} TDEKeyringRoutine;
-
 typedef struct FileKeyring
 {
 	GenericKeyring keyring;		/* Must be the first field */
@@ -74,8 +67,6 @@ typedef struct KmipKeyring
 	char	   *kmip_cert_path;
 	char	   *kmip_key_path;
 } KmipKeyring;
-
-extern void RegisterKeyProviderType(const TDEKeyringRoutine *routine, ProviderType type);
 
 extern KeyData *KeyringGetKey(GenericKeyring *keyring, const char *key_name, KeyringReturnCode *returnCode);
 extern KeyData *KeyringGenerateNewKeyAndStore(GenericKeyring *keyring, const char *key_name, unsigned key_len);
