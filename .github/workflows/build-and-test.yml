@@ -113,6 +113,11 @@ jobs:
       - name: Build pg_tde
         run: src/ci_scripts/build.sh ${{ inputs.build_type }}
 
+      - name: Patch PostgreSQL's expected pg_regress output
+        run: |
+          cd "$PG_SOURCE_DIR"
+          patch -p1 <"$OLDPWD/src/ci_scripts/patches/0001-Adapt-test-output-to-running-with-pg_tde-installed.patch"
+
       - name: Test postgres with TDE as default access method
         run: src/ci_scripts/test-global-tde.sh --continue
 
