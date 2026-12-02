@@ -3,115 +3,59 @@
 #include <openssl/err.h>
 #include <openssl/rand.h>
 
-#include "nodes/pg_list.h"
-#include "utils/memutils.h"
-
 #include "keyring/keyring_api.h"
+#include "keyring/keyring_file.h"
+#include "keyring/keyring_kmip.h"
+#include "keyring/keyring_vault.h"
 #include "pg_tde_guc.h"
 
 #ifdef FRONTEND
-#include "fe_utils/simple_list.h"
 #include "pg_tde_fe.h"
 #endif
 
-typedef struct RegisteredKeyProviderType
+typedef struct
 {
-	TDEKeyringRoutine *routine;
-	ProviderType type;
-} RegisteredKeyProviderType;
+	KeyData    *(*get_key) (GenericKeyring *keyring, const char *key_name, KeyringReturnCode *returnCode);
+	void		(*set_key) (GenericKeyring *keyring, const char *key_name, const KeyData *key);
+	void		(*validate) (GenericKeyring *keyring);
+} KeyProviderType;
 
-#ifndef FRONTEND
-static List *registeredKeyProviderTypes = NIL;
-#else
-static SimplePtrList registeredKeyProviderTypes = {NULL, NULL};
-#endif
+static const KeyProviderType provider_types[] =
+{
+	[FILE_KEY_PROVIDER] = {
+		.get_key = keyring_file_get_key,
+		.set_key = keyring_file_set_key,
+		.validate = keyring_file_validate,
+	},
+	[KMIP_KEY_PROVIDER] = {
+		.get_key = keyring_kmip_get_key,
+		.set_key = keyring_kmip_set_key,
+		.validate = keyring_kmip_validate,
+	},
+	[VAULT_V2_KEY_PROVIDER] = {
+		.get_key = keyring_vault_v2_get_key,
+		.set_key = keyring_vault_v2_set_key,
+		.validate = keyring_vault_v2_validate,
+	},
+};
 
-static RegisteredKeyProviderType *find_key_provider_type(ProviderType type);
 static bool ValidateKey(const KeyData *key, const char *key_name);
 static KeyData *KeyringGenerateNewKey(unsigned key_len);
-
-#ifndef FRONTEND
-static RegisteredKeyProviderType *
-find_key_provider_type(ProviderType type)
-{
-	ListCell   *lc;
-
-	foreach(lc, registeredKeyProviderTypes)
-	{
-		RegisteredKeyProviderType *kp = (RegisteredKeyProviderType *) lfirst(lc);
-
-		if (kp->type == type)
-		{
-			return kp;
-		}
-	}
-	return NULL;
-}
-#else
-static RegisteredKeyProviderType *
-find_key_provider_type(ProviderType type)
-{
-	SimplePtrListCell *lc;
-
-	for (lc = registeredKeyProviderTypes.head; lc; lc = lc->next)
-	{
-		RegisteredKeyProviderType *kp = (RegisteredKeyProviderType *) lc->ptr;
-
-		if (kp->type == type)
-		{
-			return kp;
-		}
-	}
-	return NULL;
-}
-#endif							/* !FRONTEND */
-
-void
-RegisterKeyProviderType(const TDEKeyringRoutine *routine, ProviderType type)
-{
-	RegisteredKeyProviderType *kp;
-#ifndef FRONTEND
-	MemoryContext oldcontext;
-#endif
-
-	Assert(routine != NULL);
-	Assert(routine->keyring_get_key != NULL);
-	Assert(routine->keyring_store_key != NULL);
-	Assert(routine->keyring_validate != NULL);
-
-	kp = find_key_provider_type(type);
-	if (kp)
-		ereport(ERROR,
-				errmsg("Key provider of type %d already registered", type));
-
-#ifndef FRONTEND
-	oldcontext = MemoryContextSwitchTo(TopMemoryContext);
-#endif
-	kp = palloc_object(RegisteredKeyProviderType);
-	kp->routine = (TDEKeyringRoutine *) routine;
-	kp->type = type;
-#ifndef FRONTEND
-	registeredKeyProviderTypes = lappend(registeredKeyProviderTypes, kp);
-	MemoryContextSwitchTo(oldcontext);
-#else
-	simple_ptr_list_append(&registeredKeyProviderTypes, kp);
-#endif
-}
 
 KeyData *
 KeyringGetKey(GenericKeyring *keyring, const char *key_name, KeyringReturnCode *returnCode)
 {
-	KeyData    *key = NULL;
-	RegisteredKeyProviderType *kp = find_key_provider_type(keyring->type);
+	KeyData    *key;
 
-	if (kp == NULL)
+	if (keyring->type == UNKNOWN_KEY_PROVIDER)
 	{
 		ereport(WARNING,
 				errmsg("key provider of type %d not registered", keyring->type));
 		*returnCode = KEYRING_CODE_INVALID_PROVIDER;
 		return NULL;
 	}
-	key = kp->routine->keyring_get_key(keyring, key_name, returnCode);
+
+	key = provider_types[keyring->type].get_key(keyring, key_name, returnCode);
 
 	if (*returnCode != KEYRING_CODE_SUCCESS || key == NULL)
 		return NULL;
@@ -180,16 +124,15 @@ KeyringGenerateNewKey(unsigned key_len)
 KeyData *
 KeyringGenerateNewKeyAndStore(GenericKeyring *keyring, const char *key_name, unsigned key_len)
 {
-	RegisteredKeyProviderType *kp = find_key_provider_type(keyring->type);
 	KeyData    *key;
 
-	if (kp == NULL)
+	if (keyring->type == UNKNOWN_KEY_PROVIDER)
 		ereport(ERROR,
 				errmsg("Key provider of type %d not registered", keyring->type));
 
 	key = KeyringGenerateNewKey(key_len);
 
-	kp->routine->keyring_store_key(keyring, key_name, key);
+	provider_types[keyring->type].set_key(keyring, key_name, key);
 
 	return key;
 }
@@ -197,13 +140,11 @@ KeyringGenerateNewKeyAndStore(GenericKeyring *keyring, const char *key_name, uns
 void
 KeyringValidate(GenericKeyring *keyring)
 {
-	RegisteredKeyProviderType *kp = find_key_provider_type(keyring->type);
-
-	if (kp == NULL)
+	if (keyring->type == UNKNOWN_KEY_PROVIDER)
 		ereport(ERROR,
 				errmsg("Key provider of type %d not registered", keyring->type));
 
-	kp->routine->keyring_validate(keyring);
+	provider_types[keyring->type].validate(keyring);
 }
 
 const char *

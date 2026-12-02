@@ -12,7 +12,6 @@
 
 #include "catalog/tde_keyring.h"
 #include "catalog/tde_principal_key.h"
-#include "keyring/keyring_api.h"
 #include "keyring/keyring_file.h"
 
 #ifdef FRONTEND
@@ -25,24 +24,8 @@ typedef struct
 	KeyData		key;
 } KeyRecord;
 
-static KeyData *get_key_by_name(GenericKeyring *keyring, const char *key_name, KeyringReturnCode *return_code);
-static void set_key_by_name(GenericKeyring *keyring, const char *key_name, const KeyData *key);
-static void validate(GenericKeyring *keyring);
-
-static const TDEKeyringRoutine keyringFileRoutine = {
-	.keyring_get_key = get_key_by_name,
-	.keyring_store_key = set_key_by_name,
-	.keyring_validate = validate,
-};
-
-void
-InstallFileKeyring(void)
-{
-	RegisterKeyProviderType(&keyringFileRoutine, FILE_KEY_PROVIDER);
-}
-
-static KeyData *
-get_key_by_name(GenericKeyring *keyring, const char *key_name, KeyringReturnCode *return_code)
+KeyData *
+keyring_file_get_key(GenericKeyring *keyring, const char *key_name, KeyringReturnCode *return_code)
 {
 	KeyRecord	record;
 	int			fd = -1;
@@ -118,8 +101,8 @@ get_key_by_name(GenericKeyring *keyring, const char *key_name, KeyringReturnCode
 	return NULL;
 }
 
-static void
-set_key_by_name(GenericKeyring *keyring, const char *key_name, const KeyData *key)
+void
+keyring_file_set_key(GenericKeyring *keyring, const char *key_name, const KeyData *key)
 {
 	KeyRecord	record = {0};
 	off_t		bytes_written = 0;
@@ -132,7 +115,7 @@ set_key_by_name(GenericKeyring *keyring, const char *key_name, const KeyData *ke
 	Assert(key_name != NULL);
 	Assert(key != NULL);
 	/* See if the key with same name already exists */
-	existing_key = get_key_by_name(keyring, key_name, &return_code);
+	existing_key = keyring_file_get_key(keyring, key_name, &return_code);
 	if (existing_key)
 	{
 		ereport(ERROR,
@@ -193,8 +176,8 @@ set_key_by_name(GenericKeyring *keyring, const char *key_name, const KeyData *ke
 	CloseTransientFile(fd);
 }
 
-static void
-validate(GenericKeyring *keyring)
+void
+keyring_file_validate(GenericKeyring *keyring)
 {
 	FileKeyring *file_keyring = (FileKeyring *) keyring;
 	int			fd = OpenTransientFile(file_keyring->file_name, O_CREAT | O_RDWR | PG_BINARY);

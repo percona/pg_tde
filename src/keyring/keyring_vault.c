@@ -11,7 +11,6 @@
 #include "mb/pg_wchar.h"
 #include "utils/builtins.h"
 
-#include "keyring/keyring_api.h"
 #include "keyring/keyring_curl.h"
 #include "keyring/keyring_vault.h"
 #include "pg_tde_defines.h"
@@ -80,25 +79,6 @@ static JsonParseErrorType json_mountinfo_object_end(void *state);
 static JsonParseErrorType json_mountinfo_scalar(void *state, char *token, JsonTokenType tokentype);
 static JsonParseErrorType json_mountinfo_object_field_start(void *state, char *fname, bool isnull);
 static JsonParseErrorType parse_vault_mount_info(JsonVaultMountInfoState *state, JsonLexContext *lex);
-
-static char *get_keyring_vault_url(VaultV2Keyring *keyring, const char *key_name, char *out, size_t out_size);
-static bool curl_perform(VaultV2Keyring *keyring, const char *url, CurlString *outStr, long *httpCode, const char *postData);
-
-static void set_key_by_name(GenericKeyring *keyring, const char *key_name, const KeyData *key);
-static KeyData *get_key_by_name(GenericKeyring *keyring, const char *key_name, KeyringReturnCode *return_code);
-static void validate(GenericKeyring *keyring);
-
-static const TDEKeyringRoutine keyringVaultV2Routine = {
-	.keyring_get_key = get_key_by_name,
-	.keyring_store_key = set_key_by_name,
-	.keyring_validate = validate,
-};
-
-void
-InstallVaultV2Keyring(void)
-{
-	RegisterKeyProviderType(&keyringVaultV2Routine, VAULT_V2_KEY_PROVIDER);
-}
 
 static bool
 curl_perform(VaultV2Keyring *keyring, const char *url, CurlString *outStr, long *httpCode, const char *postData)
@@ -187,8 +167,8 @@ get_keyring_vault_url(VaultV2Keyring *keyring, const char *key_name, char *out, 
 	return out;
 }
 
-static void
-set_key_by_name(GenericKeyring *keyring, const char *key_name, const KeyData *key)
+void
+keyring_vault_v2_set_key(GenericKeyring *keyring, const char *key_name, const KeyData *key)
 {
 	VaultV2Keyring *vault_keyring = (VaultV2Keyring *) keyring;
 	char		url[VAULT_URL_MAX_LEN];
@@ -236,8 +216,8 @@ set_key_by_name(GenericKeyring *keyring, const char *key_name, const KeyData *ke
 					   vault_keyring->keyring.provider_name, httpCode));
 }
 
-static KeyData *
-get_key_by_name(GenericKeyring *keyring, const char *key_name, KeyringReturnCode *return_code)
+KeyData *
+keyring_vault_v2_get_key(GenericKeyring *keyring, const char *key_name, KeyringReturnCode *return_code)
 {
 	VaultV2Keyring *vault_keyring = (VaultV2Keyring *) keyring;
 	KeyData    *key = NULL;
@@ -338,8 +318,8 @@ cleanup:
 	return key;
 }
 
-static void
-validate(GenericKeyring *keyring)
+void
+keyring_vault_v2_validate(GenericKeyring *keyring)
 {
 	VaultV2Keyring *vault_keyring = (VaultV2Keyring *) keyring;
 	char		url[VAULT_URL_MAX_LEN];
