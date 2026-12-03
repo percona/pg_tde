@@ -19,8 +19,6 @@
 #include "pg_tde_fe.h"
 #endif
 
-#define VAULT_URL_MAX_LEN 512
-
 /*
  * JSON parser state
  */
@@ -85,7 +83,7 @@ curl_perform(VaultV2Keyring *keyring, const char *url, CurlString *outStr, long 
 {
 	CURLcode	ret;
 	struct curl_slist *curlList = NULL;
-	char		tokenHeader[256];
+	char	   *header;
 
 #if KEYRING_DEBUG
 	elog(DEBUG1, "Performing Vault HTTP [%s] request to '%s'", postData != NULL ? "POST" : "GET", url);
@@ -100,20 +98,24 @@ curl_perform(VaultV2Keyring *keyring, const char *url, CurlString *outStr, long 
 	if (!curlSetupSession(url, keyring->vault_ca_path, outStr))
 		return 0;
 
+	/* Do not let curl resolve "." and ".." segments */
+	if (curl_easy_setopt(keyringCurl, CURLOPT_PATH_AS_IS, 1L) != CURLE_OK)
+		return 0;
+
 	if (postData != NULL)
 	{
 		if (curl_easy_setopt(keyringCurl, CURLOPT_POSTFIELDS, postData) != CURLE_OK)
 			return 0;
 	}
 
-	pg_snprintf(tokenHeader, sizeof(tokenHeader),
-				"X-Vault-Token: %s", keyring->vault_token);
-	curlList = curl_slist_append(curlList, tokenHeader);
+	header = psprintf("X-Vault-Token: %s", keyring->vault_token);
+	curlList = curl_slist_append(curlList, header);
+	pfree(header);
 	if (keyring->vault_namespace != NULL)
 	{
-		pg_snprintf(tokenHeader, sizeof(tokenHeader),
-					"X-Vault-Namespace: %s", keyring->vault_namespace);
-		curlList = curl_slist_append(curlList, tokenHeader);
+		header = psprintf("X-Vault-Namespace: %s", keyring->vault_namespace);
+		curlList = curl_slist_append(curlList, header);
+		pfree(header);
 	}
 	if (curlList == NULL)
 		return 0;
@@ -153,25 +155,82 @@ curl_perform(VaultV2Keyring *keyring, const char *url, CurlString *outStr, long 
 }
 
 /*
- * Function builds the vault url in out parameter.
- * so enough memory should be allocated to out pointer
+ * Percent-encode everything except RFC 3986 unreserved characters.
  */
-static char *
-get_keyring_vault_url(VaultV2Keyring *keyring, const char *key_name, char *out, size_t out_size)
+static void
+escape_url_segment(const char *in, char *out)
 {
+	static const char hex[] = "0123456789ABCDEF";
+
+	for (; *in; in++)
+	{
+		unsigned char c = (unsigned char) *in;
+
+		if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+			(c >= '0' && c <= '9') ||
+			c == '-' || c == '_' || c == '.' || c == '~')
+			*out++ = c;
+		else
+		{
+			*out++ = '%';
+			*out++ = hex[c >> 4];
+			*out++ = hex[c & 0xF];
+		}
+	}
+	*out = '\0';
+}
+
+/*
+ * Vault splits the decoded path on "/" and cleans it, so empty, "." and ".."
+ * segments would make the name refer to a different path.
+ */
+static bool
+is_valid_key_path(const char *path)
+{
+	for (;;)
+	{
+		size_t		len = strcspn(path, "/");
+
+		if (len == 0 ||
+			(len == 1 && path[0] == '.') ||
+			(len == 2 && path[0] == '.' && path[1] == '.'))
+			return false;
+		if (path[len] == '\0')
+			return true;
+		path += len + 1;
+	}
+}
+
+static char *
+get_keyring_vault_url(VaultV2Keyring *keyring, const char *key_name)
+{
+	char	   *escaped_name;
+	char	   *url;
+
 	Assert(keyring != NULL);
 	Assert(key_name != NULL);
-	Assert(out != NULL);
 
-	snprintf(out, out_size, "%s/v1/%s/data/%s", keyring->vault_url, keyring->vault_mount_path, key_name);
-	return out;
+	if (!is_valid_key_path(key_name))
+		ereport(ERROR,
+				errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				errmsg("invalid key name \"%s\" for key provider \"%s\"",
+					   key_name, keyring->keyring.provider_name),
+				errdetail("Segments of the name separated by \"/\" cannot be empty, \".\" or \"..\"."));
+
+	escaped_name = palloc(strlen(key_name) * 3 + 1);
+	escape_url_segment(key_name, escaped_name);
+
+	url = psprintf("%s/v1/%s/data/%s", keyring->vault_url, keyring->vault_mount_path, escaped_name);
+	pfree(escaped_name);
+
+	return url;
 }
 
 void
 keyring_vault_v2_set_key(GenericKeyring *keyring, const char *key_name, const KeyData *key)
 {
 	VaultV2Keyring *vault_keyring = (VaultV2Keyring *) keyring;
-	char		url[VAULT_URL_MAX_LEN];
+	char	   *url;
 	CurlString	str;
 	long		httpCode = 0;
 	char		jsonText[512];
@@ -198,7 +257,7 @@ keyring_vault_v2_set_key(GenericKeyring *keyring, const char *key_name, const Ke
 	elog(DEBUG1, "Sending base64 key: %s", keyData);
 #endif
 
-	get_keyring_vault_url(vault_keyring, key_name, url, sizeof(url));
+	url = get_keyring_vault_url(vault_keyring, key_name);
 
 	if (!curl_perform(vault_keyring, url, &str, &httpCode, jsonText))
 	{
@@ -206,6 +265,8 @@ keyring_vault_v2_set_key(GenericKeyring *keyring, const char *key_name, const Ke
 				errmsg("HTTP(S) request to keyring provider \"%s\" failed",
 					   vault_keyring->keyring.provider_name));
 	}
+
+	pfree(url);
 
 	if (str.ptr != NULL)
 		pfree(str.ptr);
@@ -221,7 +282,7 @@ keyring_vault_v2_get_key(GenericKeyring *keyring, const char *key_name, KeyringR
 {
 	VaultV2Keyring *vault_keyring = (VaultV2Keyring *) keyring;
 	KeyData    *key = NULL;
-	char		url[VAULT_URL_MAX_LEN];
+	char	   *url = NULL;
 	CurlString	str;
 	long		httpCode = 0;
 	JsonParseErrorType json_error;
@@ -232,7 +293,7 @@ keyring_vault_v2_get_key(GenericKeyring *keyring, const char *key_name, KeyringR
 
 	*return_code = KEYRING_CODE_SUCCESS;
 
-	get_keyring_vault_url(vault_keyring, key_name, url, sizeof(url));
+	url = get_keyring_vault_url(vault_keyring, key_name);
 
 	if (!curl_perform(vault_keyring, url, &str, &httpCode, NULL))
 	{
@@ -307,6 +368,8 @@ keyring_vault_v2_get_key(GenericKeyring *keyring, const char *key_name, KeyringR
 	}
 
 cleanup:
+	if (url != NULL)
+		pfree(url);
 	if (str.ptr != NULL)
 		pfree(str.ptr);
 
@@ -322,8 +385,7 @@ void
 keyring_vault_v2_validate(GenericKeyring *keyring)
 {
 	VaultV2Keyring *vault_keyring = (VaultV2Keyring *) keyring;
-	char		url[VAULT_URL_MAX_LEN];
-	int			len = 0;
+	char	   *url;
 	CurlString	str;
 	long		httpCode = 0;
 	JsonParseErrorType json_error;
@@ -333,16 +395,14 @@ keyring_vault_v2_validate(GenericKeyring *keyring)
 	/*
 	 * Validate that the mount has the correct engine type and version.
 	 */
-	len = snprintf(url, VAULT_URL_MAX_LEN, "%s/v1/sys/mounts/%s", vault_keyring->vault_url, vault_keyring->vault_mount_path);
-	if (len >= VAULT_URL_MAX_LEN)
-		ereport(ERROR,
-				errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-				errmsg("vault mounts URL is too long"));
+	url = psprintf("%s/v1/sys/mounts/%s", vault_keyring->vault_url, vault_keyring->vault_mount_path);
 
 	if (!curl_perform(vault_keyring, url, &str, &httpCode, NULL))
 		ereport(ERROR,
 				errmsg("HTTP(S) request to keyring provider \"%s\" failed",
 					   vault_keyring->keyring.provider_name));
+
+	pfree(url);
 
 	if (httpCode != 200)
 	{
@@ -401,17 +461,15 @@ keyring_vault_v2_validate(GenericKeyring *keyring)
 	/*
 	 * Validate that we can read the secrets at the mount point.
 	 */
-	len = snprintf(url, VAULT_URL_MAX_LEN, "%s/v1/%s/metadata/?list=true",
+	url = psprintf("%s/v1/%s/metadata/?list=true",
 				   vault_keyring->vault_url, vault_keyring->vault_mount_path);
-	if (len >= VAULT_URL_MAX_LEN)
-		ereport(ERROR,
-				errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-				errmsg("vault metadata URL is too long"));
 
 	if (!curl_perform(vault_keyring, url, &str, &httpCode, NULL))
 		ereport(ERROR,
 				errmsg("HTTP(S) request to keyring provider \"%s\" failed",
 					   vault_keyring->keyring.provider_name));
+
+	pfree(url);
 
 	/* If the mount point doesn't have any secrets yet, we'll get a 404. */
 	if (httpCode != 200 && httpCode != 404)
