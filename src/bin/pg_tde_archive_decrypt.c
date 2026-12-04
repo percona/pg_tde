@@ -90,6 +90,11 @@ write_decrypted_segment(const char *segpath, const char *segname, const char *tm
 		pg_fatal("could not write file \"%s\": wrote %d of %d",
 				 tmppath, w, r);
 
+	/*
+	 * Only page-level encrypted ranges from before the record-level format are
+	 * transformed; a segment written in the record-level format is copied as
+	 * is, since its records are encrypted in place.
+	 */
 	while (1)
 	{
 		r = xlog_smgr->seg_read(segfd, buf.data, XLOG_BLCKSZ, pos, tli, segno, fsize);

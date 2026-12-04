@@ -24,11 +24,6 @@
 #include "receivelog.h"
 #include "streamutil.h"
 
-#include "pg_tde_fe.h"
-#include "access/pg_tde_xlog_smgr.h"
-#include "access/xlog_smgr.h"
-#include "catalog/tde_global_space.h"
-
 /* currently open WAL file */
 static Walfile *walfile = NULL;
 static bool reportFlushPosition = false;
@@ -1137,19 +1132,6 @@ ProcessXLogDataMsg(PGconn *conn, StreamCtl *stream, char *copybuf, int len,
 				/* Error logged by open_walfile */
 				return false;
 			}
-		}
-
-		if (stream->encrypt)
-		{
-			void	   *enc_buf = copybuf + hdr_len + bytes_written;
-			WalLocation loc = {.tli = stream->timeline};
-			XLogSegNo	segno;
-
-			XLByteToSeg(*blockpos, segno, WalSegSz);
-			XLogSegNoOffsetToRecPtr(segno, xlogoff, WalSegSz, loc.lsn);
-			tde_ensure_xlog_key_location(loc);
-			TDEXLogCryptBuffer(enc_buf, enc_buf, bytes_to_write,
-							   xlogoff, stream->timeline, segno, WalSegSz);
 		}
 
 		if (stream->walmethod->ops->write(walfile,

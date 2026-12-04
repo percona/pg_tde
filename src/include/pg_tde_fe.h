@@ -94,7 +94,7 @@ tde_fe_errhint(const char *fmt, ...)
 #define tde_error_handle_exit(elevel) \
 	do {							\
 		if (elevel >= PANIC)		\
-			pg_unreachable();		\
+			abort();				\
 		else if (elevel >= ERROR)	\
 			exit(1);				\
 	} while(0)

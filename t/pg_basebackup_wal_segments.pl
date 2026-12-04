@@ -1,13 +1,12 @@
 use strict;
 use warnings FATAL => 'all';
 use PostgreSQL::Test::Cluster;
-use PostgreSQL::Test::RecursiveCopy;
 use PostgreSQL::Test::Utils;
 use Test::More;
 
 # With small segments and WAL flushed in large chunks the walsender sends
-# messages which span segment boundaries. Check that WAL encrypted by
-# pg_tde_basebackup is still readable.
+# messages which span segment boundaries. Check that encrypted WAL streamed
+# by pg_tde_basebackup is still readable.
 
 my $keydir = PostgreSQL::Test::Utils::tempdir;
 
@@ -36,21 +35,14 @@ $node->restart;
 $node->safe_psql('postgres', 'CREATE TABLE t (x int, pad text);');
 
 my $backup_dir = $node->backup_dir . '/backup';
-mkdir $backup_dir or die "mkdir($backup_dir) failed: $!";
-PostgreSQL::Test::RecursiveCopy::copypath($node->data_dir . '/pg_tde',
-	$backup_dir . '/pg_tde');
 
 my ($stdout, $stderr) = ('', '');
 my $h = IPC::Run::start(
 	[
-		'pg_tde_basebackup', '-D',
-		$backup_dir, '-h',
-		$node->host, '-p',
-		$node->port, '-c',
-		'fast', '--no-sync',
-		'-E', '-X',
-		'stream', '--max-rate',
-		'4M'
+		'pg_tde_basebackup', '-D', $backup_dir, '-h',
+		$node->host, '-p', $node->port, '-c',
+		'fast', '--no-sync', '-X', 'stream',
+		'--max-rate', '4M'
 	],
 	'>' => \$stdout,
 	'2>' => \$stderr);
