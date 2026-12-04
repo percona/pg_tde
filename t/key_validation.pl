@@ -30,11 +30,7 @@ corrupt_key_file("$keydir/db.keys");
 
 like(
 	$stderr,
-	qr/WARNING:  invalid key: data length is zero/,
-	'gets data length warning');
-like(
-	$stderr,
-	qr/ERROR:  failed to retrieve principal key "key1" from key provider "test-file-provider"\nDETAIL:  Invalid key/,
+	qr/ERROR:  failed to retrieve principal key "key1" from key provider "test-file-provider"\nDETAIL:  Invalid key: data length is zero/,
 	'gets error');
 
 (undef, undef, $stderr) = $node->psql('postgres',
@@ -43,11 +39,7 @@ like(
 
 like(
 	$stderr,
-	qr/WARNING:  invalid key: unsupported key length "4294967295"/,
-	'gets data length warning');
-like(
-	$stderr,
-	qr/ERROR:  failed to retrieve principal key "key2" from key provider "test-file-provider"\nDETAIL:  Invalid key/,
+	qr/ERROR:  failed to retrieve principal key "key2" from key provider "test-file-provider"\nDETAIL:  Invalid key: unsupported key length "4294967295"/,
 	'gets error');
 
 # Failed lookup is not the same as a missing key
