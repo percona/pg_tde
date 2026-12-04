@@ -13,6 +13,7 @@
 - Fix pg_tde_basebackup writing unreadable WAL at the start of a segment when encrypting streamed WAL ([PG-2963](https://perconadev.atlassian.net/browse/PG-2963))
 - Fix ALTER INDEX and ALTER SEQUENCE, e.g. SET TABLESPACE or SET UNLOGGED, rewriting indexes and sequences of encrypted tables unencrypted ([PG-2961](https://perconadev.atlassian.net/browse/PG-2961))
 - Fix ATTACH PARTITION creating unencrypted indexes on encrypted partitions ([PG-2962](https://perconadev.atlassian.net/browse/PG-2962))
+- Fix crash in pg_tde_key_info(), pg_tde_server_key_info() and pg_tde_default_key_info() when the key provider of the key is missing ([PG-3004](https://perconadev.atlassian.net/browse/PG-3004))
 
 ## 2.3.0
 
