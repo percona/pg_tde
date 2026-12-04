@@ -67,7 +67,7 @@ typedef struct KmipKeyring
 	char	   *kmip_key_path;
 } KmipKeyring;
 
-extern KeyData *KeyringGetKey(GenericKeyring *keyring, const char *key_name, KeyringReturnCode *returnCode);
+extern KeyData *KeyringGetKey(GenericKeyring *keyring, const char *key_name);
 extern KeyData *KeyringGenerateNewKeyAndStore(GenericKeyring *keyring, const char *key_name, unsigned key_len);
 extern void KeyringValidate(GenericKeyring *keyring);
 extern const char *KeyringErrorCodeToString(KeyringReturnCode code);

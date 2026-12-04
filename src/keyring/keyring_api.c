@@ -43,23 +43,24 @@ static bool ValidateKey(const KeyData *key, const char *key_name);
 static KeyData *KeyringGenerateNewKey(unsigned key_len);
 
 KeyData *
-KeyringGetKey(GenericKeyring *keyring, const char *key_name, KeyringReturnCode *returnCode)
+KeyringGetKey(GenericKeyring *keyring, const char *key_name)
 {
+	KeyringReturnCode return_code;
 	KeyData    *key;
 
 	Assert(keyring->type != UNKNOWN_KEY_PROVIDER);
 
-	key = provider_types[keyring->type].get_key(keyring, key_name, returnCode);
+	key = provider_types[keyring->type].get_key(keyring, key_name, &return_code);
 
-	if (*returnCode != KEYRING_CODE_SUCCESS || key == NULL)
-		return NULL;
+	if (return_code != KEYRING_CODE_SUCCESS)
+		ereport(ERROR,
+				errmsg("failed to retrieve principal key \"%s\" from key provider \"%s\"", key_name, keyring->provider_name),
+				errdetail("%s", KeyringErrorCodeToString(return_code)));
 
-	if (!ValidateKey(key, key_name))
-	{
-		*returnCode = KEYRING_CODE_INVALID_KEY;
-		pfree(key);
-		return NULL;
-	}
+	if (key && !ValidateKey(key, key_name))
+		ereport(ERROR,
+				errmsg("failed to retrieve principal key \"%s\" from key provider \"%s\"", key_name, keyring->provider_name),
+				errdetail("%s", KeyringErrorCodeToString(KEYRING_CODE_INVALID_KEY)));
 
 	return key;
 }

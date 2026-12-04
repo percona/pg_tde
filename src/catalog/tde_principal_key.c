@@ -253,7 +253,7 @@ set_principal_key_with_keyring(const char *key_name,
 	LWLock	   *lock_files = tde_lwlock_enc_keys();
 	bool		already_has_key;
 	GenericKeyring *new_keyring;
-	KeyData    *key = NULL;
+	KeyData    *key;
 
 	/*
 	 * Try to get principal key from cache.
@@ -265,18 +265,7 @@ set_principal_key_with_keyring(const char *key_name,
 
 	new_keyring = GetKeyProviderByName(provider_name, providerOid);
 
-	{
-		KeyringReturnCode return_code;
-
-		key = KeyringGetKey(new_keyring, key_name, &return_code);
-
-		if (return_code != KEYRING_CODE_SUCCESS)
-		{
-			ereport(ERROR,
-					errmsg("failed to retrieve principal key \"%s\" from key provider \"%s\"", key_name, new_keyring->provider_name),
-					errdetail("%s", KeyringErrorCodeToString(return_code)));
-		}
-	}
+	key = KeyringGetKey(new_keyring, key_name);
 
 	if (!key)
 	{
@@ -338,7 +327,6 @@ xl_tde_perform_rotate_key(XLogPrincipalKeyRotate *xlrec)
 	TDEPrincipalKey *new_principal_key;
 	GenericKeyring *new_keyring;
 	KeyData    *key;
-	KeyringReturnCode return_code;
 
 	LWLockAcquire(tde_lwlock_enc_keys(), LW_EXCLUSIVE);
 
@@ -351,14 +339,7 @@ xl_tde_perform_rotate_key(XLogPrincipalKeyRotate *xlrec)
 	}
 
 	new_keyring = GetKeyProviderByID(xlrec->keyringId, xlrec->databaseId);
-	key = KeyringGetKey(new_keyring, xlrec->keyName, &return_code);
-
-	if (return_code != KEYRING_CODE_SUCCESS)
-	{
-		ereport(ERROR,
-				errmsg("failed to retrieve principal key \"%s\" from key provider \"%s\"", xlrec->keyName, new_keyring->provider_name),
-				errdetail("%s", KeyringErrorCodeToString(return_code)));
-	}
+	key = KeyringGetKey(new_keyring, xlrec->keyName);
 
 	/* The new key should be on keyring by this time */
 	if (key == NULL)
@@ -520,7 +501,6 @@ pg_tde_create_principal_key_internal(Oid providerOid,
 
 	GenericKeyring *provider;
 	KeyData    *key;
-	KeyringReturnCode return_code;
 
 	if (providerOid == GLOBAL_DATA_TDE_OID && !superuser())
 		ereport(ERROR,
@@ -551,12 +531,7 @@ pg_tde_create_principal_key_internal(Oid providerOid,
 
 	provider = GetKeyProviderByName(provider_name, providerOid);
 
-	key = KeyringGetKey(provider, key_name, &return_code);
-
-	if (return_code != KEYRING_CODE_SUCCESS)
-		ereport(ERROR,
-				errmsg("failed to check for existing key \"%s\" in key provider \"%s\"", key_name, provider->provider_name),
-				errdetail("%s", KeyringErrorCodeToString(return_code)));
+	key = KeyringGetKey(provider, key_name);
 
 	if (key != NULL)
 		ereport(ERROR,
@@ -1028,7 +1003,6 @@ get_principal_key_from_keyring(Oid dbOid)
 	TDESignedPrincipalKeyInfo *principalKeyInfo;
 	GenericKeyring *keyring;
 	KeyData    *key;
-	KeyringReturnCode keyring_ret;
 	TDEPrincipalKey *principalKey;
 
 	Assert(LWLockHeldByMeInMode(tde_lwlock_enc_keys(), LW_EXCLUSIVE));
@@ -1048,12 +1022,7 @@ get_principal_key_from_keyring(Oid dbOid)
 				errmsg("keyring lookup failed for principal key %s, unknown keyring with ID %d",
 					   principalKeyInfo->data.name, principalKeyInfo->data.keyringId));
 
-	key = KeyringGetKey(keyring, principalKeyInfo->data.name, &keyring_ret);
-
-	if (keyring_ret != KEYRING_CODE_SUCCESS)
-		ereport(ERROR,
-				errmsg("failed to retrieve principal key \"%s\" from key provider \"%s\"", principalKeyInfo->data.name, keyring->provider_name),
-				errdetail("%s", KeyringErrorCodeToString(keyring_ret)));
+	key = KeyringGetKey(keyring, principalKeyInfo->data.name);
 
 	if (key == NULL)
 		ereport(ERROR,
@@ -1351,18 +1320,9 @@ pg_tde_verify_provider_keys_in_use(GenericKeyring *modified_provider)
 		existing_principal_key->data.keyringId == modified_provider->keyring_id)
 	{
 		char	   *key_name = existing_principal_key->data.name;
-		KeyringReturnCode return_code;
 		KeyData    *proposed_key;
 
-		proposed_key = KeyringGetKey(modified_provider, key_name, &return_code);
-
-		if (return_code != KEYRING_CODE_SUCCESS)
-		{
-			ereport(ERROR,
-					errmsg("failed to retreive \"%s\" key used as server key from modified key provider \"%s\"",
-						   key_name, modified_provider->provider_name),
-					errdetail("%s", KeyringErrorCodeToString(return_code)));
-		}
+		proposed_key = KeyringGetKey(modified_provider, key_name);
 
 		if (!proposed_key)
 		{
@@ -1398,18 +1358,9 @@ pg_tde_verify_provider_keys_in_use(GenericKeyring *modified_provider)
 			existing_principal_key->data.keyringId == modified_provider->keyring_id)
 		{
 			char	   *key_name = existing_principal_key->data.name;
-			KeyringReturnCode return_code;
 			KeyData    *proposed_key;
 
-			proposed_key = KeyringGetKey(modified_provider, key_name, &return_code);
-			if (return_code != KEYRING_CODE_SUCCESS)
-			{
-				LWLockRelease(tde_lwlock_enc_keys());
-				ereport(ERROR,
-						errmsg("failed to retreive \"%s\" key used by database \"%s\" from modified key provider \"%s\"",
-							   key_name, get_database_name(dbOid), modified_provider->provider_name),
-						errdetail("%s", KeyringErrorCodeToString(return_code)));
-			}
+			proposed_key = KeyringGetKey(modified_provider, key_name);
 
 			if (!proposed_key)
 			{
