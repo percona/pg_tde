@@ -39,7 +39,7 @@ static const KeyProviderType provider_types[] =
 	},
 };
 
-static bool ValidateKey(const KeyData *key, const char *key_name);
+static void ValidateKey(const KeyData *key, const char *provider_name, const char *key_name);
 static KeyData *KeyringGenerateNewKey(unsigned key_len);
 
 KeyData *
@@ -57,31 +57,25 @@ KeyringGetKey(GenericKeyring *keyring, const char *key_name)
 				errmsg("failed to retrieve principal key \"%s\" from key provider \"%s\"", key_name, keyring->provider_name),
 				errdetail("%s", KeyringErrorCodeToString(return_code)));
 
-	if (key && !ValidateKey(key, key_name))
-		ereport(ERROR,
-				errmsg("failed to retrieve principal key \"%s\" from key provider \"%s\"", key_name, keyring->provider_name),
-				errdetail("%s", KeyringErrorCodeToString(KEYRING_CODE_INVALID_KEY)));
+	if (key)
+		ValidateKey(key, keyring->provider_name, key_name);
 
 	return key;
 }
 
-static bool
-ValidateKey(const KeyData *key, const char *key_name)
+static void
+ValidateKey(const KeyData *key, const char *provider_name, const char *key_name)
 {
 	if (key->len == 0)
-	{
-		ereport(WARNING, errmsg("invalid key: data length is zero"));
-		return false;
-	}
+		ereport(ERROR,
+				errmsg("failed to retrieve principal key \"%s\" from key provider \"%s\"", key_name, provider_name),
+				errdetail("Invalid key: data length is zero"));
 
 	/* For now we only support 128 and 256-bit keys */
 	if (key->len != KEY_DATA_SIZE_128 && key->len != KEY_DATA_SIZE_256)
-	{
-		ereport(WARNING,
-				errmsg("invalid key: unsupported key length \"%u\"", key->len));
-		return false;
-	}
-
+		ereport(ERROR,
+				errmsg("failed to retrieve principal key \"%s\" from key provider \"%s\"", key_name, provider_name),
+				errdetail("Invalid key: unsupported key length \"%u\"", key->len));
 /*
  * This check doesn't quite work for frontend tools as they don't have GUCs
  *
@@ -91,12 +85,10 @@ ValidateKey(const KeyData *key, const char *key_name)
 	if (key->len != KeyLength)
 	{
 		ereport(WARNING,
-				errmsg("length \"%u\" of key \"%s\" does not match the length \"%d\" of the current cipher setting", key->len, key_name, KeyLength),
+				errmsg("length \"%u\" of key \"%s\" from key provider \"%s\" does not match the length \"%d\" of the current cipher setting", key->len, key_name, provider_name, KeyLength),
 				errhint("Create a new principal key and set it instead of the current one."));
 	}
 #endif
-
-	return true;
 }
 
 static KeyData *
