@@ -15,4 +15,5 @@ fi
 export PATH=$PG_SOURCE_DIR/src/tools/pgindent/:$INSTALL_DIR/bin/:$PATH
 
 # Check pg_tde with the fresh list extraxted from the object file
-pgindent --typedefs=typedefs.list --excludes=<(echo "subprojects/") "$@" .
+# The *_old.c files are not built, thus the list lacks their typedefs.
+pgindent --typedefs=typedefs.list --excludes=<(printf '%s\n' 'subprojects/' '_old\.c$') "$@" .

@@ -684,7 +684,7 @@ StartLogStreamer(char *startpos, uint32 timeline, char *sysidentifier,
 		pg_tde_fe_init(tdedir);
 		TDEXLogSmgrInit();
 
-		principalKey = GetPrincipalKey(GLOBAL_DATA_TDE_OID, NULL);
+		principalKey = pg_tde_get_server_key();
 		if (!principalKey)
 		{
 			pg_log_error("could not find server principal key");
@@ -1284,7 +1284,8 @@ CreateBackupStreamer(char *archive_name, char *spclocation,
 	if (inject_manifest)
 		manifest_inject_streamer = streamer;
 
-	streamer = astreamer_pg_tde_injector_new(streamer, encrypt_wal_key_len);
+	streamer = astreamer_pg_tde_injector_new(streamer, basedir,
+											 encrypt_wal_key_len);
 
 	/*
 	 * If this is the main tablespace and we're supposed to write recovery

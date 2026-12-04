@@ -129,6 +129,7 @@ tde_fe_errhint(const char *fmt, ...)
 #define LW_SHARED NULL
 #define LW_EXCLUSIVE NULL
 #define tde_lwlock_enc_keys() NULL
+#define tde_lwlock_wal_keys() NULL
 
 #define OpenTransientFile(fileName, fileFlags) open(fileName, fileFlags, PG_FILE_MODE_OWNER)
 #define CloseTransientFile(fd) close(fd)
@@ -140,6 +141,7 @@ tde_fe_errhint(const char *fmt, ...)
 #define pg_read_barrier() NULL
 
 extern void pg_tde_fe_init(const char *kring_dir);
+extern void pg_tde_fe_durable_rename(const char *oldfile, const char *newfile);
 
 #endif							/* FRONTEND */
 
