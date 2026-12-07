@@ -34,8 +34,6 @@ typedef struct XLogPrincipalKeyRotate
 	char		keyName[PRINCIPAL_KEY_NAME_LEN];
 } XLogPrincipalKeyRotate;
 
-#define SizeoOfXLogPrincipalKeyRotate	offsetof(XLogPrincipalKeyRotate, buff)
-
 extern void PrincipalKeyShmemInit(void);
 extern Size PrincipalKeyShmemSize(void);
 
