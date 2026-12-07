@@ -35,6 +35,7 @@
 
 #include "pg_tde.h"
 #include "pg_tde_fe.h"
+#include "access/pg_tde_xlog_record.h"
 #include "access/pg_tde_xlog_smgr.h"
 #include "catalog/tde_global_space.h"
 
@@ -377,6 +378,7 @@ main(int argc, char **argv)
 		snprintf(tde_path, sizeof(tde_path), "%s/%s", datadir_target, PG_TDE_DATA_DIR);
 		pg_tde_fe_init(tde_path);
 		TDEXLogSmgrInit();
+		TDEXLogRecordCryptInit();
 	}
 
 	/*

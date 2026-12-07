@@ -1,5 +1,7 @@
 #include "postgres.h"
 
+#include <limits.h>
+
 #include <openssl/err.h>
 #include <openssl/evp.h>
 
@@ -308,4 +310,84 @@ AesCtrEncryptedZeroBlocks(void *ctxPtr, const unsigned char *key, int key_len, c
 	}
 
 	AesEcbEncrypt(ctxPtr, key, key_len, out, p - out, out);
+}
+
+struct AesCtrCtx
+{
+	EVP_CIPHER_CTX *evp;
+};
+
+AesCtrCtx *
+AesCtrCtxNew(const unsigned char *key, int key_len)
+{
+	AesCtrCtx  *ctx;
+	const EVP_CIPHER *cipher;
+
+	if (key_len != 16 && key_len != 32)
+		ereport(ERROR,
+				errmsg("unsupported AES-CTR key length %d", key_len));
+	cipher = key_len == 32 ? EVP_aes_256_ctr() : EVP_aes_128_ctr();
+
+	ctx = palloc(sizeof(AesCtrCtx));
+	ctx->evp = EVP_CIPHER_CTX_new();
+	if (ctx->evp == NULL ||
+		EVP_CipherInit_ex(ctx->evp, cipher, NULL, key, NULL, 1) == 0)
+	{
+		char		errbuf[256];
+
+		ERR_error_string_n(ERR_get_error(), errbuf, sizeof(errbuf));
+		if (ctx->evp != NULL)
+			EVP_CIPHER_CTX_free(ctx->evp);
+		pfree(ctx);
+		ereport(ERROR,
+				errmsg("could not initialize AES-CTR context: %s", errbuf));
+	}
+
+	return ctx;
+}
+
+void
+AesCtrCtxFree(AesCtrCtx *ctx)
+{
+	EVP_CIPHER_CTX_free(ctx->evp);
+	pfree(ctx);
+}
+
+/*
+ * Start a stream with a new IV. Re-keying is not needed, only the IV
+ * changes, which OpenSSL does without allocating once the cipher data
+ * exists.
+ */
+void
+AesCtrStart(AesCtrCtx *ctx, const unsigned char *iv)
+{
+	if (EVP_CipherInit_ex(ctx->evp, NULL, NULL, NULL, iv, 1) == 0)
+		elog(PANIC, "AES-CTR operation failed: %s",
+			 ERR_error_string(ERR_get_error(), NULL));
+}
+
+/*
+ * The next len bytes of the stream, cut anywhere. CTR is symmetric, so this
+ * both encrypts and decrypts. in and out are either the same buffer or
+ * disjoint.
+ */
+void
+AesCtrUpdate(AesCtrCtx *ctx, const unsigned char *in, unsigned char *out, size_t len)
+{
+	int			out_len;
+
+	if (len > INT_MAX)
+		elog(PANIC, "AES-CTR length %zu exceeds INT_MAX", len);
+
+	if (EVP_CipherUpdate(ctx->evp, out, &out_len, in, (int) len) == 0 ||
+		(size_t) out_len != len)
+		elog(PANIC, "AES-CTR operation failed: %s",
+			 ERR_error_string(ERR_get_error(), NULL));
+}
+
+void
+AesCtrCrypt(AesCtrCtx *ctx, const unsigned char *iv, const unsigned char *in, unsigned char *out, size_t len)
+{
+	AesCtrStart(ctx, iv);
+	AesCtrUpdate(ctx, in, out, len);
 }

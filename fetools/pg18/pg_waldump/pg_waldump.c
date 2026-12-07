@@ -18,6 +18,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "access/percona_xlog_crypt.h"
 #include "access/transam.h"
 #include "access/xlog_internal.h"
 #include "access/xlogreader.h"
@@ -34,6 +35,7 @@
 
 #include "pg_tde_fe.h"
 #include "access/pg_tde_xlog.h"
+#include "access/pg_tde_xlog_record.h"
 #include "access/pg_tde_xlog_smgr.h"
 #include "access/xlog_smgr.h"
 #include "catalog/tde_global_space.h"
@@ -586,6 +588,14 @@ XLogDumpDisplayRecord(XLogDumpConfig *config, XLogReaderState *record)
 		   LSN_FORMAT_ARGS(record->ReadRecPtr),
 		   LSN_FORMAT_ARGS(xl_prev));
 
+	if (XLogRecIsOpaqueEncrypted(record))
+	{
+		printf("desc: ENCRYPTED (%u body bytes, cannot decrypt)\n",
+			   XLogRecGetTotalLen(record) -
+			   (uint32) (SizeOfXLogRecord + SizeOfXLogRecordTrailer));
+		return;
+	}
+
 	id = desc->rm_identify(info);
 	if (id == NULL)
 		printf("desc: UNKNOWN (%x) ", info & ~XLR_INFO_MASK);
@@ -595,6 +605,15 @@ XLogDumpDisplayRecord(XLogDumpConfig *config, XLogReaderState *record)
 	initStringInfo(&s);
 	desc->rm_desc(&s, record);
 	printf("%s", s.data);
+
+	if (XLogRecWasEncrypted(record) && percona_xlog_record_crypt != NULL &&
+		percona_xlog_record_crypt->describe_last != NULL)
+	{
+		char		descbuf[128];
+
+		if (percona_xlog_record_crypt->describe_last(descbuf, sizeof(descbuf)) > 0)
+			printf(" enc: %s", descbuf);
+	}
 
 	resetStringInfo(&s);
 	XLogRecGetBlockRefInfo(record, true, config->bkp_details, &s, NULL);
@@ -822,6 +841,7 @@ main(int argc, char **argv)
 	uint32		xlogid;
 	uint32		xrecoff;
 	XLogReaderState *xlogreader_state;
+	uint64		opaque_records = 0;
 	XLogDumpPrivate private;
 	XLogDumpConfig config;
 	XLogStats	stats;
@@ -1151,6 +1171,7 @@ main(int argc, char **argv)
 	{
 		pg_tde_fe_init(kringdir);
 		TDEXLogSmgrInit();
+		TDEXLogRecordCryptInit();
 	}
 
 	if (config.save_fullpage_path != NULL)
@@ -1311,6 +1332,10 @@ main(int argc, char **argv)
 			config.filter_by_xid != record->xl_xid)
 			continue;
 
+		/* an encrypted record has no block references to look at */
+		if (XLogRecIsOpaqueEncrypted(xlogreader_state))
+			opaque_records++;
+
 		/* check for extended filtering */
 		if (config.filter_by_extended &&
 			!XLogRecordMatchesRelationBlock(xlogreader_state,
@@ -1351,6 +1376,22 @@ main(int argc, char **argv)
 
 	if (config.stats == true && !config.quiet)
 		XLogDumpDisplayStats(&config, &stats);
+
+	if (opaque_records > 0)
+	{
+		if (config.filter_by_extended || config.filter_by_fpw)
+			pg_log_warning("skipped %" PRIu64 " encrypted records that cannot be matched against block filters",
+						   opaque_records);
+		else
+		{
+			if (config.stats == true && !config.quiet)
+				pg_log_warning("full-page images in %" PRIu64 " encrypted records are counted as record data",
+							   opaque_records);
+			if (config.save_fullpage_path != NULL)
+				pg_log_warning("full-page images in %" PRIu64 " encrypted records were not saved",
+							   opaque_records);
+		}
+	}
 
 	if (time_to_stop)
 		exit(0);

@@ -21,6 +21,7 @@
 
 #include "access/pg_tde_tdemap.h"
 #include "access/pg_tde_xlog.h"
+#include "access/pg_tde_xlog_record.h"
 #include "access/pg_tde_xlog_smgr.h"
 #include "catalog/tde_global_space.h"
 #include "catalog/tde_keyring.h"
@@ -116,6 +117,7 @@ _PG_init(void)
 	TdeEventCaptureInit();
 	RegisterTdeRmgr();
 	RegisterStorageMgr();
+	TDEXLogRecordCryptRegister();
 
 	prev_shmem_request_hook = shmem_request_hook;
 	shmem_request_hook = tde_shmem_request;

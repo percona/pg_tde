@@ -1,4 +1,4 @@
-# Tests that pg_tde_basebackup -E works after setting just a default
+# Tests that pg_tde_basebackup works after setting just a default
 # principal key, without first restarting the primary. Before the fix,
 # the server (WAL) principal key was only materialized lazily on the
 # next server start, so taking an encrypted-WAL base backup of a freshly
@@ -7,7 +7,6 @@
 use strict;
 use warnings FATAL => 'all';
 use PostgreSQL::Test::Cluster;
-use PostgreSQL::Test::RecursiveCopy;
 use PostgreSQL::Test::Utils;
 use Test::More;
 
@@ -38,10 +37,6 @@ is($server_key, 'key1',
 my $tempdir = PostgreSQL::Test::Utils::tempdir;
 my $backup_dir = "$tempdir/backup";
 
-mkdir $backup_dir or die "mkdir $backup_dir failed: $!";
-PostgreSQL::Test::RecursiveCopy::copypath($primary->data_dir . '/pg_tde',
-	$backup_dir . '/pg_tde');
-
 $primary->command_ok(
 	[
 		'pg_tde_basebackup', '-D',
@@ -49,10 +44,9 @@ $primary->command_ok(
 		$primary->host, '-p',
 		$primary->port, '--checkpoint',
 		'fast', '--no-sync',
-		'-E', '-X',
-		'stream',
+		'-X', 'stream',
 	],
-	'pg_tde_basebackup -E succeeds after only setting default key');
+	'pg_tde_basebackup succeeds after only setting default key');
 
 $primary->stop;
 

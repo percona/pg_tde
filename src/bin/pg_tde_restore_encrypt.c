@@ -27,6 +27,11 @@ is_segment(const char *filename)
 		(filename[XLOG_FNAME_LEN] == '\0' || strcmp(filename + XLOG_FNAME_LEN, ".partial") == 0);
 }
 
+/*
+ * Only page-level encrypted ranges from before the record-level format are
+ * transformed; a segment written in the record-level format is copied as
+ * is, since its records are encrypted in place.
+ */
 static void
 write_encrypted_segment(const char *segpath, const char *segname, const char *tmppath)
 {

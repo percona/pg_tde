@@ -1,6 +1,7 @@
 #include "postgres.h"
 
 #include "access/pg_tde_xlog_keys.h"
+#include "access/pg_tde_xlog_record.h"
 #include "catalog/tde_principal_key.h"
 #include "common/pg_tde_utils.h"
 #include "pg_tde.h"
@@ -62,6 +63,7 @@ pg_tde_set_data_dir(const char *dir)
 
 	/* New dir, new keys. Reset caches */
 	pg_tde_free_wal_key_cache();
+	pg_tde_free_wal_record_key_cache();
 	clean_fe_server_principal_key_cache();
 }
 #endif
