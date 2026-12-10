@@ -23,7 +23,7 @@ jobs:
     name: Run
     runs-on: ubuntu-24.04
     container:
-      image: ghcr.io/percona-lab/pg_github_actions_images/postgres-source:psp-18-clang-sanitize-ubuntu24.04
+      image: ghcr.io/percona-lab/pg_github_actions_images/postgres-source:psp-19-clang-sanitize-ubuntu24.04
       options: --init --ulimit stack=67108864:67108864
     timeout-minutes: 15
     env:
