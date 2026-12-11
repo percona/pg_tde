@@ -78,6 +78,8 @@ static void libpq_destroy(rewind_source *source);
 
 static void libpq_queue_process_fetch_range(rewind_source *source, const char *path,
 											bool needs_encrypt, off_t off, size_t len);
+static char *libpq_fetch_file_ext(rewind_source *source, const char *path,
+								  size_t *filesize, bool missing_ok);
 static void libpq_fetch_tde_keys(rewind_source *source);
 
 /*
@@ -664,11 +666,19 @@ appendArrayEscapedString(StringInfo buf, const char *str)
 	appendStringInfoCharMacro(buf, '\"');
 }
 
-/*
- * Fetch a single file as a malloc'd buffer.
- */
 static char *
 libpq_fetch_file(rewind_source *source, const char *path, size_t *filesize)
+{
+	return libpq_fetch_file_ext(source, path, filesize, false);
+}
+
+/*
+ * Fetch a single file as a malloc'd buffer. With missing_ok, returns NULL if
+ * the file doesn't exist.
+ */
+static char *
+libpq_fetch_file_ext(rewind_source *source, const char *path, size_t *filesize,
+					 bool missing_ok)
 {
 	PGconn	   *conn = ((libpq_source *) source)->conn;
 	PGresult   *res;
@@ -681,8 +691,19 @@ libpq_fetch_file(rewind_source *source, const char *path, size_t *filesize)
 					   1, NULL, paramValues, NULL, NULL, 1);
 
 	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+	{
+		const char *sqlstate = PQresultErrorField(res, PG_DIAG_SQLSTATE);
+
+		/* ERRCODE_UNDEFINED_FILE */
+		if (missing_ok && sqlstate && strcmp(sqlstate, "58P01") == 0)
+		{
+			PQclear(res);
+			return NULL;
+		}
+
 		pg_fatal("could not fetch remote file \"%s\": %s",
 				 path, PQresultErrorMessage(res));
+	}
 
 	/* sanity check the result set */
 	if (PQntuples(res) != 1 || PQgetisnull(res, 0, 0))
@@ -726,7 +747,19 @@ libpq_fetch_tde_keys(rewind_source *source)
 	PGconn	   *conn = ((libpq_source *) source)->conn;
 	PGresult   *res;
 
-	res = PQexec(conn, "SELECT pg_ls_dir('" PG_TDE_DATA_DIR "', true, false)");
+	res = PQexec(conn,
+				 "WITH RECURSIVE files (path, isdir) AS (\n"
+				 "  SELECT fn, this.isdir\n"
+				 "  FROM pg_ls_dir('" PG_TDE_DATA_DIR "', true, false) AS fn,\n"
+				 "       pg_stat_file('" PG_TDE_DATA_DIR "/' || fn, true) AS this\n"
+				 "  UNION ALL\n"
+				 "  SELECT parent.path || '/' || fn, this.isdir\n"
+				 "  FROM files AS parent,\n"
+				 "       pg_ls_dir('" PG_TDE_DATA_DIR "/' || parent.path, true, false) AS fn,\n"
+				 "       pg_stat_file('" PG_TDE_DATA_DIR "/' || parent.path || '/' || fn, true) AS this\n"
+				 "  WHERE parent.isdir = 't'\n"
+				 ")\n"
+				 "SELECT path, isdir FROM files ORDER BY path COLLATE \"C\"");
 
 	if (PQresultStatus(res) != PGRES_TUPLES_OK)
 		pg_fatal("could not fetch file list: %s",
@@ -748,7 +781,7 @@ libpq_fetch_tde_keys(rewind_source *source)
 		size_t		size;
 		char		target_path[MAXPGPATH];
 
-		if (PQgetisnull(res, i, 0))
+		if (PQgetisnull(res, i, 1))
 		{
 			/*
 			 * The file was removed from the server while the query was
@@ -759,8 +792,18 @@ libpq_fetch_tde_keys(rewind_source *source)
 
 		path = PQgetvalue(res, i, 0);
 
+		if (strcmp(PQgetvalue(res, i, 1), "t") == 0)
+		{
+			create_tmp_source_dir(path);
+			continue;
+		}
+
 		snprintf(target_path, MAXPGPATH, "%s/%s", PG_TDE_DATA_DIR, path);
-		tde_file_buf = libpq_fetch_file(source, target_path, &size);
+
+		/* relation keys come and go, it could be removed since we listed it */
+		tde_file_buf = libpq_fetch_file_ext(source, target_path, &size, true);
+		if (tde_file_buf == NULL)
+			continue;
 
 		write_tmp_source_file(path, tde_file_buf, size);
 		pg_free(tde_file_buf);

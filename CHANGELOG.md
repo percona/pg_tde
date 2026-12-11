@@ -3,6 +3,7 @@
 ### Changed
 
 - The file key provider no longer treats principal key names as if they were case insensitive
+- Relation keys are now stored in a separate file per relation, in a directory per database under `pg_tde`, instead of one key file per database ([PG-2833](https://perconadev.atlassian.net/browse/PG-2833))
 
 ### Fixed
 

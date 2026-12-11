@@ -131,7 +131,7 @@ tde_smgr_delete_key(const RelFileLocatorBackend *smgr_rlocator)
 	if (RelFileLocatorBackendIsTemp(*smgr_rlocator))
 		tde_smgr_delete_temp_key(&smgr_rlocator->locator);
 	else
-		pg_tde_free_key_map_entry(smgr_rlocator->locator);
+		pg_tde_delete_rel_key(smgr_rlocator->locator);
 }
 
 static void
@@ -139,7 +139,7 @@ tde_smgr_delete_leftover_key(const RelFileLocatorBackend *smgr_rlocator)
 {
 	if (!RelFileLocatorBackendIsTemp(*smgr_rlocator))
 	{
-		pg_tde_free_key_map_entry(smgr_rlocator->locator);
+		pg_tde_delete_rel_key(smgr_rlocator->locator);
 		tde_smgr_log_delete_leftover_key(&smgr_rlocator->locator);
 	}
 }
@@ -147,7 +147,7 @@ tde_smgr_delete_leftover_key(const RelFileLocatorBackend *smgr_rlocator)
 void
 tde_smgr_delete_leftover_key_redo(const RelFileLocator *rlocator)
 {
-	pg_tde_free_key_map_entry(*rlocator);
+	pg_tde_delete_rel_key(*rlocator);
 }
 
 static bool
@@ -326,8 +326,11 @@ tde_mdunlink(RelFileLocatorBackend rlocator, ForkNumber forknum, bool isRedo)
 	 */
 	if (forknum == MAIN_FORKNUM || forknum == InvalidForkNumber)
 	{
-		if (tde_smgr_is_encrypted(&rlocator))
-			tde_smgr_delete_key(&rlocator);
+		/*
+		 * No tde_smgr_is_encrypted() here as it may fail with an error.
+		 * Deletion does nothing if a relation has no key.
+		 */
+		tde_smgr_delete_key(&rlocator);
 	}
 }
 
@@ -740,6 +743,6 @@ tde_smgr_has_temp_key(const RelFileLocator *rel)
 static void
 tde_smgr_delete_temp_key(const RelFileLocator *rel)
 {
-	Assert(TempRelKeys);
-	hash_search(TempRelKeys, rel, HASH_REMOVE, NULL);
+	if (TempRelKeys)
+		hash_search(TempRelKeys, rel, HASH_REMOVE, NULL);
 }
