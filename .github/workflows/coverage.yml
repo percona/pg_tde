@@ -23,7 +23,7 @@ jobs:
     name: Collect and upload
     runs-on: ubuntu-24.04
     container:
-      image: ghcr.io/percona-lab/pg_github_actions_images/postgres-source:psp-18-gcc-debugoptimized-ubuntu24.04
+      image: ghcr.io/percona-lab/pg_github_actions_images/postgres-source:psp-19-gcc-debugoptimized-ubuntu24.04
       options: --init
     timeout-minutes: 10
     env:

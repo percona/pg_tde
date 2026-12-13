@@ -38,7 +38,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg_version: [18, 19]
+        pg_version: [19]
         compiler: [clang]
         build_type: [debugoptimized]
     uses: ./.github/workflows/build-and-test.yml
