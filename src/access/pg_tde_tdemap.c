@@ -47,6 +47,7 @@
 #define PG_TDE_DB_DIR_ROTATE_SUFFIX	".rotate"
 #define PG_TDE_DB_DIR_OLD_SUFFIX	".old"
 #define PG_TDE_DB_DIR_DELETE_SUFFIX	".rm"
+#define PG_TDE_DB_DIR_MIGRATE_SUFFIX	".migrate"
 
 /* Principal key file on disk */
 typedef struct TDEFileHeader
@@ -1296,3 +1297,346 @@ pg_tde_get_smgr_key(RelFileLocator rel)
 
 	return rel_key;
 }
+
+#ifndef FRONTEND
+
+/*****************************************
+ * Functions for migrating old smgr keys into a new format file.
+ *****************************************/
+
+/*
+ * Old format map file, which holds all the keys of a database. The old
+ * versions print the OID as a signed number.
+ */
+#define PG_TDE_MAP_FILENAME			"%d_keys"
+
+/* Entry types of the old map files */
+enum
+{
+	MAP_ENTRY_TYPE_EMPTY = 0,
+	MAP_ENTRY_TYPE_KEY = 1,
+};
+
+/*
+ * Reads the next key of an old format map file and decrypts it. Returns
+ * false at the end of the file.
+ */
+typedef bool (*MapFromDiskEntry) (int fd, off_t *offset, const char *path,
+								  const TDEPrincipalKey *principal_key,
+								  RelFileLocator *rlocator, InternalKey *key);
+
+/* Old entries use literal sizes, as the current macros may change */
+typedef struct TDEMapEntryV3
+{
+	Oid			spcOid;			/* Part of AAD */
+	RelFileNumber relNumber;	/* Part of AAD */
+	uint32		type;			/* Part of AAD */
+	uint32		_unused1;		/* Part of AAD */
+
+	uint8		encrypted_key_data[16];
+	uint8		key_base_iv[16];
+
+	uint32		_unused2;		/* Will be 1 in existing files entries. */
+	uint32		_unused3;
+	uint64		_unused4;		/* Will be 0 in existing files entries. */
+
+	/* IV and tag used when encrypting the key itself */
+	unsigned char entry_iv[16];
+	unsigned char aead_tag[16];
+} TDEMapEntryV3;
+
+typedef struct TDEMapEntryV4
+{
+	uint32		cipher;
+	Oid			spcOid;
+	RelFileNumber relNumber;
+	uint32		type;
+	unsigned char entry_iv[16];
+	unsigned char aead_tag[16];
+	uint8		key_base_iv[16];
+	uint8		encrypted_key_data[32];
+} TDEMapEntryV4;
+
+static bool map_from_disk_entry_v3(int fd, off_t *offset, const char *path, const TDEPrincipalKey *principal_key, RelFileLocator *rlocator, InternalKey *key);
+static bool map_from_disk_entry_v4(int fd, off_t *offset, const char *path, const TDEPrincipalKey *principal_key, RelFileLocator *rlocator, InternalKey *key);
+static void pg_tde_migrate_build_key_dir(Oid dbOid);
+static void pg_tde_migrate_switch_key_dir(Oid dbOid);
+static void pg_tde_migrate_error_callback(void *arg);
+
+static bool
+map_from_disk_entry_v3(int fd, off_t *offset, const char *path,
+					   const TDEPrincipalKey *principal_key,
+					   RelFileLocator *rlocator, InternalKey *key)
+{
+	TDEMapEntryV3 entry;
+
+	do
+	{
+		if (!pg_tde_read_key_file_entry(fd, &entry, sizeof(TDEMapEntryV3), offset, path, LOG))
+			return false;
+	} while (entry.type == MAP_ENTRY_TYPE_EMPTY);
+
+	key->key_len = sizeof(entry.encrypted_key_data);
+	memcpy(key->base_iv, entry.key_base_iv, sizeof(entry.key_base_iv));
+
+	if (!AesGcmDecrypt(principal_key->keyData, principal_key->keyLength,
+					   entry.entry_iv, sizeof(entry.entry_iv),
+					   (unsigned char *) &entry, offsetof(TDEMapEntryV3, encrypted_key_data),
+					   entry.encrypted_key_data, key->key_len,
+					   key->key,
+					   entry.aead_tag, sizeof(entry.aead_tag)))
+		ereport(ERROR,
+				errmsg("failed to decrypt key, incorrect principal key or corrupted key file"));
+
+	rlocator->spcOid = entry.spcOid;
+	rlocator->relNumber = entry.relNumber;
+
+	return true;
+}
+
+static bool
+map_from_disk_entry_v4(int fd, off_t *offset, const char *path,
+					   const TDEPrincipalKey *principal_key,
+					   RelFileLocator *rlocator, InternalKey *key)
+{
+	TDEMapEntryV4 entry;
+
+	do
+	{
+		if (!pg_tde_read_key_file_entry(fd, &entry, sizeof(TDEMapEntryV4), offset, path, LOG))
+			return false;
+	} while (entry.type == MAP_ENTRY_TYPE_EMPTY);
+
+	key->key_len = pg_tde_cipher_key_length(entry.cipher);
+	memcpy(key->base_iv, entry.key_base_iv, sizeof(entry.key_base_iv));
+
+	if (!AesGcmDecrypt(principal_key->keyData, principal_key->keyLength,
+					   entry.entry_iv, sizeof(entry.entry_iv),
+					   (unsigned char *) &entry, offsetof(TDEMapEntryV4, entry_iv),
+					   entry.encrypted_key_data, key->key_len,
+					   key->key,
+					   entry.aead_tag, sizeof(entry.aead_tag)))
+		ereport(ERROR,
+				errmsg("failed to decrypt key, incorrect principal key or corrupted key file"));
+
+	rlocator->spcOid = entry.spcOid;
+	rlocator->relNumber = entry.relNumber;
+
+	return true;
+}
+
+/*
+ * Writes the keys of the old map file of the database into <dbOid>.migrate.
+ */
+static void
+pg_tde_migrate_build_key_dir(Oid dbOid)
+{
+	char		map_path[MAXPGPATH];
+	char		db_dir[MAXPGPATH];
+	char		new_dir[MAXPGPATH];
+	char		path[MAXPGPATH];
+	int			fd;
+	ssize_t		bytes_read;
+	off_t		offset;
+	TDEFileHeader fheader;
+	MapFromDiskEntry read_entry;
+	TDEPrincipalKey *principal_key;
+	RelFileLocator rlocator = {.dbOid = dbOid};
+	InternalKey key;
+
+	snprintf(map_path, MAXPGPATH, "%s/" PG_TDE_MAP_FILENAME,
+			 pg_tde_get_data_dir(), (int) dbOid);
+	pg_tde_set_db_dir_path(dbOid, "", db_dir);
+	pg_tde_set_db_dir_path(dbOid, PG_TDE_DB_DIR_MIGRATE_SUFFIX, new_dir);
+
+	/* leftover of a failed or interrupted migration */
+	pg_tde_remove_dir_if_exists(new_dir);
+
+	fd = OpenTransientFile(map_path, O_RDONLY | PG_BINARY);
+	if (fd < 0)
+		ereport(ERROR,
+				errcode_for_file_access(),
+				errmsg("could not open tde file \"%s\": %m", map_path));
+
+	bytes_read = pg_pread(fd, &fheader, sizeof(TDEFileHeader), 0);
+	if (bytes_read < 0)
+		ereport(ERROR,
+				errcode_for_file_access(),
+				errmsg("could not read tde file \"%s\": %m", map_path));
+
+	/* empty file, nothing to build */
+	if (bytes_read == 0)
+	{
+		CloseTransientFile(fd);
+		return;
+	}
+
+	if (bytes_read != sizeof(TDEFileHeader))
+		ereport(ERROR,
+				errcode(ERRCODE_DATA_CORRUPTED),
+				errmsg("could not read tde file \"%s\": read %zd of %zu",
+					   map_path, bytes_read, sizeof(TDEFileHeader)));
+
+	if (FILEMAGIC_TYPE(fheader.file_version) != FILEMAGIC_TYPE(PG_TDE_SMGR_FILE_MAGIC))
+		ereport(ERROR,
+				errcode(ERRCODE_DATA_CORRUPTED),
+				errmsg("key file \"%s\" is corrupted or has wrong version 0x%08X", map_path, fheader.file_version));
+
+	switch (FILEMAGIC_VERSION(fheader.file_version))
+	{
+		case 3:
+			read_entry = map_from_disk_entry_v3;
+			break;
+		case 4:
+			read_entry = map_from_disk_entry_v4;
+			break;
+		default:
+			ereport(ERROR,
+					errcode(ERRCODE_DATA_CORRUPTED),
+					errmsg("key file \"%s\" has unsupported version %d",
+						   map_path, FILEMAGIC_VERSION(fheader.file_version)));
+	}
+
+	/* an earlier migration stopped after the rename, only the removal is left */
+	if (access(db_dir, F_OK) == 0)
+	{
+		CloseTransientFile(fd);
+		return;
+	}
+
+	principal_key = pg_tde_load_principal_key(&fheader.signed_key_info);
+
+	if (MakePGDirectory(new_dir) < 0)
+		ereport(ERROR,
+				errcode_for_file_access(),
+				errmsg("could not create tde directory \"%s\": %m", new_dir));
+
+	fheader.file_version = PG_TDE_SMGR_FILE_MAGIC;
+	pg_tde_sign_principal_key_info(dbOid, &fheader.signed_key_info, principal_key);
+	snprintf(path, MAXPGPATH, "%s/" PG_TDE_PRINCIPAL_KEY_FILE, new_dir);
+	pg_tde_write_file(path, &fheader, sizeof(TDEFileHeader));
+
+	offset = sizeof(TDEFileHeader);
+	while (read_entry(fd, &offset, map_path, principal_key, &rlocator, &key))
+	{
+		TDESmgrKeyEntry key_entry = {0};
+
+		pg_tde_initialize_key_entry(&key_entry, principal_key, &rlocator, &key);
+		snprintf(path, MAXPGPATH, "%s/" PG_TDE_KEY_FILENAME,
+				 new_dir, rlocator.spcOid, rlocator.relNumber);
+		pg_tde_write_file(path, &key_entry, sizeof(TDESmgrKeyEntry));
+	}
+
+	fsync_fname(new_dir, true);
+
+	CloseTransientFile(fd);
+	pfree(principal_key);
+}
+
+/*
+ * Replaces the old map file of the database with the directory built by
+ * pg_tde_migrate_build_key_dir().
+ */
+static void
+pg_tde_migrate_switch_key_dir(Oid dbOid)
+{
+	char		map_path[MAXPGPATH];
+	char		db_dir[MAXPGPATH];
+	char		new_dir[MAXPGPATH];
+
+	snprintf(map_path, MAXPGPATH, "%s/" PG_TDE_MAP_FILENAME,
+			 pg_tde_get_data_dir(), (int) dbOid);
+	pg_tde_set_db_dir_path(dbOid, "", db_dir);
+	pg_tde_set_db_dir_path(dbOid, PG_TDE_DB_DIR_MIGRATE_SUFFIX, new_dir);
+
+	if (rename(new_dir, db_dir) == 0)
+		fsync_fname(pg_tde_get_data_dir(), true);
+	else if (errno != ENOENT)
+		ereport(ERROR,
+				errcode_for_file_access(),
+				errmsg("could not rename tde directory \"%s\" to \"%s\": %m",
+					   new_dir, db_dir));
+
+	durable_unlink(map_path, ERROR);
+}
+
+static void
+pg_tde_migrate_error_callback(void *arg)
+{
+	errcontext("while migrating key file \"%s/" PG_TDE_MAP_FILENAME "\"",
+			   pg_tde_get_data_dir(), (int) *(Oid *) arg);
+}
+
+/*
+ * Converts the old format map files <dbOid>_keys into key directories.
+ *
+ * Called on server start, when no other process uses the keys yet, hence no
+ * lock.
+ */
+void
+pg_tde_migrate_smgr_keys_file(void)
+{
+	const char *data_dir = pg_tde_get_data_dir();
+	DIR		   *dir;
+	struct dirent *de;
+	List	   *db_oids = NIL;
+	Oid			cur_db_oid = InvalidOid;
+	ErrorContextCallback errcallback;
+
+	dir = AllocateDir(data_dir);
+	if (dir == NULL)
+	{
+		if (errno != ENOENT)
+			ereport(ERROR,
+					errcode_for_file_access(),
+					errmsg("could not open directory \"%s\": %m", data_dir));
+
+		return;
+	}
+
+	while ((de = ReadDir(dir, data_dir)) != NULL)
+	{
+		int			oid;
+		char		name[MAXPGPATH];
+
+		if (sscanf(de->d_name, "%d", &oid) != 1)
+			continue;
+
+		/* round trip, as sscanf() also accepts "05", "+5" and " 5" */
+		snprintf(name, MAXPGPATH, PG_TDE_MAP_FILENAME, oid);
+		if (strcmp(de->d_name, name) == 0)
+			db_oids = lappend_oid(db_oids, (Oid) oid);
+	}
+
+	FreeDir(dir);
+
+	/* same order on every machine */
+	list_sort(db_oids, list_oid_cmp);
+
+	errcallback.callback = pg_tde_migrate_error_callback;
+	errcallback.arg = &cur_db_oid;
+	errcallback.previous = error_context_stack;
+	error_context_stack = &errcallback;
+
+	/*
+	 * Build all the directories before switching any. Thus a failed migration
+	 * leaves every old relation key file in place.
+	 */
+	foreach_oid(dbOid, db_oids)
+	{
+		cur_db_oid = dbOid;
+		pg_tde_migrate_build_key_dir(dbOid);
+	}
+
+	foreach_oid(dbOid, db_oids)
+	{
+		cur_db_oid = dbOid;
+		pg_tde_migrate_switch_key_dir(dbOid);
+	}
+
+	error_context_stack = errcallback.previous;
+
+	list_free(db_oids);
+}
+
+#endif							/* !FRONTEND */
