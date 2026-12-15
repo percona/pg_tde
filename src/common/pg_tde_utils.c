@@ -8,8 +8,9 @@
 #ifndef FRONTEND
 #include "access/relation.h"
 #include "fmgr.h"
-#include "utils/rel.h"
 #include "smgr/pg_tde_smgr.h"
+#include "utils/builtins.h"
+#include "utils/rel.h"
 
 PG_FUNCTION_INFO_V1(pg_tde_is_encrypted);
 Datum
@@ -36,6 +37,37 @@ pg_tde_is_encrypted(PG_FUNCTION_ARGS)
 	relation_close(rel, lockmode);
 
 	PG_RETURN_BOOL(result);
+}
+
+PG_FUNCTION_INFO_V1(pg_tde_relation_cipher);
+Datum
+pg_tde_relation_cipher(PG_FUNCTION_ARGS)
+{
+	Oid			relationOid = PG_GETARG_OID(0);
+	LOCKMODE	lockmode = AccessShareLock;
+	Relation	rel = relation_open(relationOid, lockmode);
+	CipherType	cipher;
+	bool		encrypted;
+
+	if (!RELKIND_HAS_STORAGE(rel->rd_rel->relkind))
+	{
+		relation_close(rel, lockmode);
+		PG_RETURN_NULL();
+	}
+
+	if (RELATION_IS_OTHER_TEMP(rel))
+		ereport(ERROR,
+				errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				errmsg("we cannot check the cipher of temporary relations from other backends"));
+
+	encrypted = tde_smgr_rel_get_cipher(RelationGetSmgr(rel), &cipher);
+
+	relation_close(rel, lockmode);
+
+	if (!encrypted)
+		PG_RETURN_NULL();
+
+	PG_RETURN_TEXT_P(cstring_to_text(pg_tde_cipher_name(cipher)));
 }
 
 #endif							/* !FRONTEND */

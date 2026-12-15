@@ -1,0 +1,138 @@
+\! rm -f '/tmp/pg_tde_test_keyring.per'
+CREATE EXTENSION pg_tde;
+SELECT pg_tde_add_database_key_provider_file('file-vault','/tmp/pg_tde_test_keyring.per');
+ pg_tde_add_database_key_provider_file 
+---------------------------------------
+ 
+(1 row)
+
+SELECT pg_tde_create_key_using_database_key_provider('test-db-key','file-vault');
+ pg_tde_create_key_using_database_key_provider 
+-----------------------------------------------
+ 
+(1 row)
+
+SELECT pg_tde_set_key_using_database_key_provider('test-db-key','file-vault');
+ pg_tde_set_key_using_database_key_provider 
+--------------------------------------------
+ 
+(1 row)
+
+SHOW pg_tde.cipher;
+ pg_tde.cipher 
+---------------
+ aes_128
+(1 row)
+
+CREATE TABLE test_enc_128 (
+  id SERIAL,
+  t TEXT,
+  PRIMARY KEY (id)
+) USING tde_heap;
+CREATE TABLE test_plain (
+  id SERIAL,
+  PRIMARY KEY (id)
+) USING heap;
+CREATE TABLE test_part (
+  id SERIAL,
+  PRIMARY KEY (id)
+) PARTITION BY RANGE (id);
+CREATE VIEW test_view AS SELECT * FROM test_enc_128;
+SELECT relname, pg_tde_relation_cipher(relname) FROM (VALUES ('test_enc_128'), ('test_enc_128_pkey'), ('test_enc_128_id_seq'), ('test_plain'), ('test_plain_pkey'), ('test_plain_id_seq'), ('test_part'), ('test_view')) AS r (relname) ORDER BY relname;
+       relname       | pg_tde_relation_cipher 
+---------------------+------------------------
+ test_enc_128        | aes_128
+ test_enc_128_id_seq | aes_128
+ test_enc_128_pkey   | aes_128
+ test_part           | 
+ test_plain          | 
+ test_plain_id_seq   | 
+ test_plain_pkey     | 
+ test_view           | 
+(8 rows)
+
+SELECT pg_tde_relation_cipher(reltoastrelid) FROM pg_class WHERE oid = 'test_enc_128'::regclass;
+ pg_tde_relation_cipher 
+------------------------
+ aes_128
+(1 row)
+
+SET pg_tde.cipher = 'aes_256';
+CREATE TABLE test_enc_256 (
+  id SERIAL,
+  t TEXT,
+  PRIMARY KEY (id)
+) USING tde_heap;
+CREATE TEMP TABLE test_temp_enc (
+  id SERIAL,
+  PRIMARY KEY (id)
+) USING tde_heap;
+CREATE TEMP TABLE test_temp_plain (
+  id SERIAL,
+  PRIMARY KEY (id)
+) USING heap;
+-- Changing the cipher does not affect existing relations
+SELECT relname, pg_tde_relation_cipher(relname) FROM (VALUES ('test_enc_128'), ('test_enc_128_pkey'), ('test_enc_128_id_seq'), ('test_enc_256'), ('test_enc_256_pkey'), ('test_enc_256_id_seq'), ('test_temp_enc'), ('test_temp_plain')) AS r (relname) ORDER BY relname;
+       relname       | pg_tde_relation_cipher 
+---------------------+------------------------
+ test_enc_128        | aes_128
+ test_enc_128_id_seq | aes_128
+ test_enc_128_pkey   | aes_128
+ test_enc_256        | aes_256
+ test_enc_256_id_seq | aes_256
+ test_enc_256_pkey   | aes_256
+ test_temp_enc       | aes_256
+ test_temp_plain     | 
+(8 rows)
+
+SELECT pg_tde_relation_cipher(reltoastrelid) FROM pg_class WHERE oid = 'test_enc_256'::regclass;
+ pg_tde_relation_cipher 
+------------------------
+ aes_256
+(1 row)
+
+-- Relations which do not exist are an error
+SELECT pg_tde_relation_cipher(0::regclass);
+ERROR:  could not open relation with OID 0
+-- Rewriting a relation encrypts it with the current cipher
+VACUUM FULL test_enc_128;
+SELECT relname, pg_tde_relation_cipher(relname) FROM (VALUES ('test_enc_128'), ('test_enc_128_pkey'), ('test_enc_128_id_seq')) AS r (relname) ORDER BY relname;
+       relname       | pg_tde_relation_cipher 
+---------------------+------------------------
+ test_enc_128        | aes_256
+ test_enc_128_id_seq | aes_128
+ test_enc_128_pkey   | aes_256
+(3 rows)
+
+SELECT pg_tde_relation_cipher(reltoastrelid) FROM pg_class WHERE oid = 'test_enc_128'::regclass;
+ pg_tde_relation_cipher 
+------------------------
+ aes_256
+(1 row)
+
+SELECT relname, pg_tde_relation_cipher(oid) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND pg_tde_is_encrypted(oid) ORDER BY relname;
+       relname       | pg_tde_relation_cipher 
+---------------------+------------------------
+ test_enc_128        | aes_256
+ test_enc_128_id_seq | aes_128
+ test_enc_128_pkey   | aes_256
+ test_enc_256        | aes_256
+ test_enc_256_id_seq | aes_256
+ test_enc_256_pkey   | aes_256
+(6 rows)
+
+SELECT pg_tde_relation_cipher(NULL);
+ pg_tde_relation_cipher 
+------------------------
+ 
+(1 row)
+
+RESET pg_tde.cipher;
+DROP VIEW test_view;
+DROP TABLE test_temp_plain;
+DROP TABLE test_temp_enc;
+DROP TABLE test_part;
+DROP TABLE test_plain;
+DROP TABLE test_enc_256;
+DROP TABLE test_enc_128;
+DROP EXTENSION pg_tde;

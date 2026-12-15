@@ -31,12 +31,12 @@ $stdout = $node->safe_psql(
 		ORDER BY pg_proc.oid::regprocedure::text;
 	});
 is( $stdout,
-	"pg_tde_is_encrypted(regclass)\npg_tde_version()",
+	"pg_tde_is_encrypted(regclass)\npg_tde_relation_cipher(regclass)\npg_tde_version()",
 	'only whitelisted functions are callable by public');
 
 $stdout = $node->safe_psql('postgres',
 	"SELECT extname, extversion FROM pg_extension WHERE extname = 'pg_tde';");
-is($stdout, 'pg_tde|2.3', 'is installed with right version');
+is($stdout, 'pg_tde|next', 'is installed with right version');
 
 (undef, undef, $stderr) = $node->psql('postgres',
 	'CREATE TABLE test_enc (id SERIAL, k INTEGER, PRIMARY KEY (id)) USING tde_heap;'

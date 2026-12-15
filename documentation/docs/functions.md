@@ -373,6 +373,28 @@ SELECT pg_tde_is_encrypted(
 
 This can additionally be used to verify that indexes and sequences are encrypted.
 
+### pg_tde_relation_cipher
+
+Returns the cipher a relation is encrypted with, either `aes_128` or `aes_256`.
+Returns `NULL` if the relation is not encrypted or lacks storage like views,
+foreign tables, and partitioned tables and indexes.
+
+Changing the [`pg_tde.cipher`](variables.md#pg_tdecipher) variable only affects relations created or rewritten after the change, so relations in the same database can be encrypted with different ciphers.
+
+To check the cipher of a table, run the following statement:
+
+```sql
+SELECT pg_tde_relation_cipher('table_name');
+```
+
+To list the relations and their ciphers in the current database, run the following statement. The cipher is `NULL` for relations that are not encrypted:
+
+```sql
+SELECT oid::regclass AS relation, pg_tde_relation_cipher(oid) AS cipher
+FROM pg_class
+WHERE NOT pg_is_other_temp_schema(relnamespace);
+```
+
 ### pg_tde_key_info
 
 Displays information about the principal key for the current database, if it exists.
