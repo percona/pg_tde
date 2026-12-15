@@ -63,6 +63,25 @@ pg_tde_key_length_to_cipher(uint32 key_len)
 	}
 }
 
+/*
+ * Returns cipher name.
+ */
+const char *
+pg_tde_cipher_name(CipherType cipher)
+{
+	switch (cipher)
+	{
+		case CIPHER_AES_128:
+			return "aes_128";
+		case CIPHER_AES_256:
+			return "aes_256";
+
+		default:
+			elog(ERROR, "failed to get name of the unknown cipher %d",
+				 cipher);
+	}
+}
+
 void
 pg_tde_generate_internal_key(InternalKey *int_key, int key_len)
 {
