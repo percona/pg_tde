@@ -75,7 +75,7 @@ static SMgrId OurSMgrId = UINT8_MAX;
 
 static void tde_smgr_save_temp_key(const RelFileLocator *newrlocator, const InternalKey *key);
 static InternalKey *tde_smgr_get_temp_key(const RelFileLocator *rel);
-static bool tde_smgr_has_temp_key(const RelFileLocator *rel);
+static bool tde_smgr_get_temp_key_cipher(const RelFileLocator *rel, CipherType *cipher);
 static void tde_smgr_delete_temp_key(const RelFileLocator *rel);
 
 static void
@@ -150,13 +150,26 @@ tde_smgr_delete_leftover_key_redo(const RelFileLocator *rlocator)
 	pg_tde_free_key_map_entry(*rlocator);
 }
 
+/*
+ * Gets the cipher of the relation's key without loading the key itself.
+ *
+ * Returns false if the relation is not encrypted.
+ */
+static bool
+tde_smgr_get_cipher(const RelFileLocatorBackend *smgr_rlocator, CipherType *cipher)
+{
+	if (RelFileLocatorBackendIsTemp(*smgr_rlocator))
+		return tde_smgr_get_temp_key_cipher(&smgr_rlocator->locator, cipher);
+	else
+		return pg_tde_get_smgr_key_cipher(smgr_rlocator->locator, cipher);
+}
+
 static bool
 tde_smgr_is_encrypted(const RelFileLocatorBackend *smgr_rlocator)
 {
-	if (RelFileLocatorBackendIsTemp(*smgr_rlocator))
-		return tde_smgr_has_temp_key(&smgr_rlocator->locator);
-	else
-		return pg_tde_has_smgr_key(smgr_rlocator->locator);
+	CipherType	cipher;
+
+	return tde_smgr_get_cipher(smgr_rlocator, &cipher);
 }
 
 static InternalKey *
@@ -225,6 +238,19 @@ tde_smgr_resolve_encryption_status(TDESMgrRelation *tdereln)
 bool
 tde_smgr_rel_is_encrypted(SMgrRelation reln)
 {
+	CipherType	cipher;
+
+	return tde_smgr_rel_get_cipher(reln, &cipher);
+}
+
+/*
+ * Gets the cipher the relation is encrypted with.
+ *
+ * Returns false if the relation is not encrypted.
+ */
+bool
+tde_smgr_rel_get_cipher(SMgrRelation reln, CipherType *cipher)
+{
 	TDESMgrRelation *tdereln = (TDESMgrRelation *) reln;
 
 	if (reln->smgr_which != OurSMgrId)
@@ -235,9 +261,13 @@ tde_smgr_rel_is_encrypted(SMgrRelation reln)
 	 * function to work even if the principal key is not available
 	 */
 	if (tdereln->encryption_status == RELATION_ENCRYPTION_UNKNOWN)
-		return tde_smgr_is_encrypted(&reln->smgr_rlocator);
+		return tde_smgr_get_cipher(&reln->smgr_rlocator, cipher);
 
-	return tdereln->encryption_status == RELATION_ENCRYPTED;
+	if (tdereln->encryption_status != RELATION_ENCRYPTED)
+		return false;
+
+	*cipher = pg_tde_key_length_to_cipher(tdereln->relKey.key_len);
+	return true;
 }
 
 #if PG_VERSION_NUM >= 170000
@@ -732,9 +762,20 @@ tde_smgr_get_temp_key(const RelFileLocator *rel)
 }
 
 static bool
-tde_smgr_has_temp_key(const RelFileLocator *rel)
+tde_smgr_get_temp_key_cipher(const RelFileLocator *rel, CipherType *cipher)
 {
-	return TempRelKeys && hash_search(TempRelKeys, rel, HASH_FIND, NULL);
+	TempRelKeyEntry *entry;
+
+	if (TempRelKeys == NULL)
+		return false;
+
+	entry = hash_search(TempRelKeys, rel, HASH_FIND, NULL);
+
+	if (entry == NULL)
+		return false;
+
+	*cipher = pg_tde_key_length_to_cipher(entry->key.key_len);
+	return true;
 }
 
 static void

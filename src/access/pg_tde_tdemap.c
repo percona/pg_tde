@@ -847,11 +847,13 @@ pg_tde_get_principal_key_info(Oid dbOid)
 }
 
 /*
- * Figures out whether a relation is encrypted or not, but without trying to
- * decrypt the key if it is.
+ * Figures out which cipher a relation is encrypted with, but without trying
+ * to decrypt the key.
+ *
+ * Returns false if the relation is not encrypted.
  */
 bool
-pg_tde_has_smgr_key(RelFileLocator rel)
+pg_tde_get_smgr_key_cipher(RelFileLocator rel, CipherType *cipher)
 {
 	bool		result;
 	TDEMapEntry map_entry;
@@ -869,6 +871,10 @@ pg_tde_has_smgr_key(RelFileLocator rel)
 	result = pg_tde_find_map_entry(&rel, db_map_path, &map_entry);
 
 	LWLockRelease(tde_lwlock_enc_keys());
+
+	if (result)
+		*cipher = map_entry.cipher;
+
 	return result;
 }
 

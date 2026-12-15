@@ -69,4 +69,4 @@ You can set this variable at the following levels:
 
 A `string` variable that selects the cipher (encryption algorithm). Currently, the supported values are `aes_128` and `aes_256`, corresponding to AES 128-bit and 256-bit key lengths, respectively.
 
-The setting applies only to objects created after the value is set, including principal keys, internal keys, and data encrypted by those keys. Existing objects are not re-encrypted.
+The setting applies only to objects created after the value is set, including principal keys, internal keys, and data encrypted by those keys. Existing objects are not re-encrypted. Use the [`pg_tde_relation_cipher()`](functions.md#pg_tde_relation_cipher) function to check which cipher a relation is encrypted with.
