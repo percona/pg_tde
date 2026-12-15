@@ -19,6 +19,7 @@ typedef enum CipherType
 } CipherType;
 
 extern uint32 pg_tde_cipher_key_length(CipherType cipher);
+extern CipherType pg_tde_key_length_to_cipher(uint32 key_len);
 
 #define INTERNAL_KEY_MAX_LEN 32 /* Max size of an Internal Key */
 #define INTERNAL_KEY_IV_LEN 16
