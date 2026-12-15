@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Added
+
+- Add pg_tde_relation_cipher() function for checking which cipher a relation is encrypted with ([PG-2290](https://perconadev.atlassian.net/browse/PG-2290))
+
 ### Changed
 
 - The file key provider no longer treats principal key names as if they were case insensitive

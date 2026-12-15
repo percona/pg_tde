@@ -46,6 +46,7 @@ pg_tde_cipher_key_length(CipherType cipher)
 /*
  * Returns the cipher type corresponding to the given key length.
  * For now it works because we only support AES-128 and AES-256 keys.
+ * TODO: We need store the cipher type along with the key length to properly determine the cipher in the future.
  */
 CipherType
 pg_tde_key_length_to_cipher(uint32 key_len)
