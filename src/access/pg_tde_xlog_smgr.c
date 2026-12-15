@@ -410,13 +410,23 @@ tde_ensure_xlog_key_location(WalLocation loc)
 	if (writeKeyLoc.lsn == 0)
 	{
 		WALKeyCacheRec *last_key = pg_tde_get_last_wal_key();
+		WalLocation start = loc;
 
-		if (last_key == NULL || wal_location_cmp(loc, last_key->range.start) > 0)
+#ifndef FRONTEND
+		/*
+		 * The write starts at a page boundary, so it may rewrite WAL which is
+		 * already on disk. That WAL can be read concurrently or after a crash
+		 * using the previous key, so the new key must start after it.
+		 */
+		start.lsn = Max(loc.lsn, PerconaGetXLogWriteRecPtr());
+#endif
+
+		if (last_key == NULL || wal_location_cmp(start, last_key->range.start) > 0)
 		{
-			pg_tde_wal_last_range_set_location(loc);
-			CurrentWalEncryptionRange.start = loc;
+			pg_tde_wal_last_range_set_location(start);
+			CurrentWalEncryptionRange.start = start;
 			TDEXLogSetEncKeyLocation(CurrentWalEncryptionRange.start);
-			return true;
+			return wal_location_cmp(loc, start) == 0;
 		}
 		else
 			return false;
