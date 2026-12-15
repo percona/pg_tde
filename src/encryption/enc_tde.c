@@ -43,6 +43,26 @@ pg_tde_cipher_key_length(CipherType cipher)
 	}
 }
 
+/*
+ * Returns the cipher type corresponding to the given key length.
+ * For now it works because we only support AES-128 and AES-256 keys.
+ */
+CipherType
+pg_tde_key_length_to_cipher(uint32 key_len)
+{
+	switch (key_len)
+	{
+		case KEY_DATA_SIZE_128:
+			return CIPHER_AES_128;
+		case KEY_DATA_SIZE_256:
+			return CIPHER_AES_256;
+
+		default:
+			elog(ERROR, "failed to get cipher from the unsupported key length %u",
+				 key_len);
+	}
+}
+
 void
 pg_tde_generate_internal_key(InternalKey *int_key, int key_len)
 {
