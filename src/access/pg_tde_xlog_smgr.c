@@ -392,40 +392,47 @@ TDEXLogWriteEncryptedPages(int fd, const void *buf, size_t count, off_t offset,
 bool
 tde_ensure_xlog_key_location(WalLocation loc)
 {
-	bool		lastKeyUsable;
-	bool		afterWriteKey;
 	WalLocation writeKeyLoc;
-#ifdef FRONTEND
-	bool		crashRecovery = false;
-#else
-	bool		crashRecovery = GetRecoveryState() == RECOVERY_STATE_CRASH;
+
+#ifndef FRONTEND
+	if (GetRecoveryState() == RECOVERY_STATE_CRASH)
+		return false;
 #endif
 
 	/*
-	 * On backend this called with WALWriteLock held, so no need in any extra
-	 * sync.
+	 * On backend this is called with WALWriteLock held, so no need for any
+	 * extra sync.
 	 */
 	writeKeyLoc.lsn = TDEXLogGetEncKeyLsn();
 	pg_read_barrier();
 	writeKeyLoc.tli = TDEXLogGetEncKeyTli();
 
-	lastKeyUsable = (writeKeyLoc.lsn != 0);
-	afterWriteKey = wal_location_cmp(writeKeyLoc, loc) <= 0;
-
-	if (CurrentWalEncryptionRange.type != WAL_ENCRYPTION_RANGE_INVALID && !lastKeyUsable && afterWriteKey && !crashRecovery)
+	if (writeKeyLoc.lsn == 0)
 	{
 		WALKeyCacheRec *last_key = pg_tde_get_last_wal_key();
+		WalLocation start = loc;
 
-		if (last_key == NULL || wal_location_cmp(last_key->range.start, loc) < 0)
+#ifndef FRONTEND
+		/*
+		 * The write starts at a page boundary, so it may rewrite WAL which is
+		 * already on disk. That WAL can be read concurrently or after a crash
+		 * using the previous key, so the new key must start after it.
+		 */
+		start.lsn = Max(loc.lsn, PerconaGetXLogWriteRecPtr());
+#endif
+
+		if (last_key == NULL || wal_location_cmp(start, last_key->range.start) > 0)
 		{
-			pg_tde_wal_last_range_set_location(loc);
-			CurrentWalEncryptionRange.start = loc;
+			pg_tde_wal_last_range_set_location(start);
+			CurrentWalEncryptionRange.start = start;
 			TDEXLogSetEncKeyLocation(CurrentWalEncryptionRange.start);
-			lastKeyUsable = true;
+			return wal_location_cmp(loc, start) == 0;
 		}
+		else
+			return false;
 	}
 
-	return lastKeyUsable && afterWriteKey;
+	return wal_location_cmp(loc, writeKeyLoc) >= 0;
 }
 
 static ssize_t
@@ -435,21 +442,18 @@ tdeheap_xlog_seg_write(int fd, const void *buf, size_t count, off_t offset,
 	bool		lastKeyUsable;
 	WalLocation loc = {.tli = tli};
 
+	if (CurrentWalEncryptionRange.type == WAL_ENCRYPTION_RANGE_INVALID)
+		return pg_pwrite(fd, buf, count, offset);
+
 	XLogSegNoOffsetToRecPtr(segno, offset, segSize, loc.lsn);
 	lastKeyUsable = tde_ensure_xlog_key_location(loc);
 
-	if (!lastKeyUsable && CurrentWalEncryptionRange.type != WAL_ENCRYPTION_RANGE_INVALID)
-	{
+	if (!lastKeyUsable)
 		return TDEXLogWriteEncryptedPagesOldKeys(fd, buf, count, offset, tli, segno, segSize);
-	}
 	else if (CurrentWalEncryptionRange.type == WAL_ENCRYPTION_RANGE_ENCRYPTED)
-	{
 		return TDEXLogWriteEncryptedPages(fd, buf, count, offset, tli, segno);
-	}
 	else
-	{
 		return pg_pwrite(fd, buf, count, offset);
-	}
 }
 
 /*
@@ -470,6 +474,8 @@ tdeheap_xlog_seg_read(int fd, void *buf, size_t count, off_t offset,
 
 	if (readsz <= 0)
 		return readsz;
+
+	TDE_INJECTION_POINT("pg-tde-xlog-seg-read-before-decrypt");
 
 	TDEXLogCryptBuffer(buf, buf, count, offset, tli, segno, segSize);
 
