@@ -69,6 +69,8 @@ my %wal_skip = (
 	  'pg_basebackup without -E from server with encrypted WAL produces broken backups',
 	'src/bin/pg_combinebackup/t/013_summary_order.pl' =>
 	  'pg_basebackup without -E from server with encrypted WAL produces broken backups',
+	'src/bin/pg_combinebackup/t/015_summary_timeline_switch.pl' =>
+	  'pg_basebackup without -E from server with encrypted WAL produces broken backups',
 	'src/bin/pg_rewind/t/001_basic.pl' =>
 	  'copies WAL directly to archive without using archive_command',
 	'src/bin/pg_rewind/t/011_wal_copy.pl' =>
