@@ -72,32 +72,16 @@ typedef struct WalEncryptionRange
 	WalLocation end;
 } WalEncryptionRange;
 
-/*
- * TODO: For now it's a simple linked list which is no good. So consider having
- * 		 dedicated WAL keys cache inside some proper data structure.
- */
-typedef struct WALKeyCacheRec
-{
-	WalEncryptionRange range;
-	void	   *crypt_ctx;
-
-	struct WALKeyCacheRec *next;
-} WALKeyCacheRec;
-
 extern int	pg_tde_count_wal_ranges_in_file(void);
 extern void pg_tde_create_wal_range(WalEncryptionRange *range, WalEncryptionRangeType type, int key_len);
 extern void pg_tde_delete_server_key(void);
-extern WALKeyCacheRec *pg_tde_fetch_wal_keys(WalLocation start);
-extern void pg_tde_free_wal_key_cache(void);
-extern WALKeyCacheRec *pg_tde_get_last_wal_key(void);
+extern void pg_tde_fetch_wal_keys(WalLocation start, void (*callback) (const WalEncryptionRange *));
 extern TDESignedPrincipalKeyInfo *pg_tde_get_server_key_info(void);
-extern WALKeyCacheRec *pg_tde_get_wal_cache_keys(void);
 extern void pg_tde_perform_rotate_server_key(const TDEPrincipalKey *principal_key, const TDEPrincipalKey *new_principal_key, bool write_xlog);
 extern WalEncryptionRange *pg_tde_read_last_wal_range(void);
 extern void pg_tde_save_server_key(const TDEPrincipalKey *principal_key, bool write_xlog);
 extern void pg_tde_save_server_key_redo(const TDESignedPrincipalKeyInfo *signed_key_info);
 extern void pg_tde_wal_last_range_set_location(WalLocation loc);
-extern void pg_tde_wal_cache_extra_palloc(void);
 extern void pg_tde_update_wal_keys_file(void);
 
 #endif							/* PG_TDE_XLOG_KEYS_H */

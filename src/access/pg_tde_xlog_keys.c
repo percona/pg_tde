@@ -1,7 +1,6 @@
 #include "postgres.h"
 
 #include <openssl/err.h>
-#include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <unistd.h>
 
@@ -9,7 +8,6 @@
 #include "access/xlog.h"
 #include "access/xloginsert.h"
 #include "storage/fd.h"
-#include "utils/memutils.h"
 
 #include "access/pg_tde_xlog_keys.h"
 #include "access/pg_tde_xlog.h"
@@ -51,11 +49,6 @@ typedef struct WalKeyFileEntry
 	uint8		encrypted_key_data[INTERNAL_KEY_MAX_LEN];
 } WalKeyFileEntry;
 
-static WALKeyCacheRec *tde_wal_key_cache = NULL;
-static WALKeyCacheRec *tde_wal_prealloc_record = NULL;
-static WALKeyCacheRec *tde_wal_key_last_rec = NULL;
-
-static WALKeyCacheRec *pg_tde_add_wal_range_to_cache(WalEncryptionRange *cached_range);
 static void pg_tde_wal_range_from_entry(WalEncryptionRange *range, const TDEPrincipalKey *principal_key, WalKeyFileEntry *entry);
 static void pg_tde_initialize_wal_key_file_entry(WalKeyFileEntry *entry, const TDEPrincipalKey *principal_key, const WalEncryptionRange *range);
 static int	pg_tde_open_wal_key_file_basic(const char *filename, int flags, bool ignore_missing);
@@ -67,24 +60,6 @@ static void pg_tde_wal_key_file_header_read(const char *filename, int fd, WalKey
 static int	pg_tde_wal_key_file_header_write(const char *filename, int fd, const TDESignedPrincipalKeyInfo *signed_key_info, off_t *bytes_written);
 static void pg_tde_write_one_wal_key_file_entry(int fd, const WalKeyFileEntry *entry, off_t *offset, const char *db_map_path);
 static void pg_tde_write_wal_key_file_entry(const WalEncryptionRange *range, const TDEPrincipalKey *principal_key);
-
-void
-pg_tde_free_wal_key_cache(void)
-{
-	WALKeyCacheRec *rec = tde_wal_key_cache;
-
-	while (rec != NULL)
-	{
-		WALKeyCacheRec *next = rec->next;
-
-		EVP_CIPHER_CTX_free(rec->crypt_ctx);
-		pfree(rec);
-		rec = next;
-	}
-
-	tde_wal_key_cache = NULL;
-	tde_wal_key_last_rec = NULL;
-}
 
 void
 pg_tde_wal_last_range_set_location(WalLocation loc)
@@ -192,21 +167,6 @@ pg_tde_create_wal_range(WalEncryptionRange *range, WalEncryptionRangeType type, 
 	LWLockRelease(tde_lwlock_enc_keys());
 }
 
-/*
- * Returns last (the most recent) key for a given relation
- */
-WALKeyCacheRec *
-pg_tde_get_last_wal_key(void)
-{
-	return tde_wal_key_last_rec;
-}
-
-WALKeyCacheRec *
-pg_tde_get_wal_cache_keys(void)
-{
-	return tde_wal_key_cache;
-}
-
 WalEncryptionRange *
 pg_tde_read_last_wal_range(void)
 {
@@ -254,16 +214,14 @@ pg_tde_read_last_wal_range(void)
 	return range;
 }
 
-/* Fetches WAL keys from disk and adds them to the WAL cache */
-WALKeyCacheRec *
-pg_tde_fetch_wal_keys(WalLocation start)
+void
+pg_tde_fetch_wal_keys(WalLocation start, void (*callback) (const WalEncryptionRange *))
 {
 	off_t		read_pos = 0;
 	LWLock	   *lock_pk = tde_lwlock_enc_keys();
 	TDEPrincipalKey *principal_key;
 	int			fd;
 	int			keys_count;
-	WALKeyCacheRec *return_wal_rec = NULL;
 
 	LWLockAcquire(lock_pk, LW_SHARED);
 	principal_key = GetPrincipalKey(GLOBAL_DATA_TDE_OID, LW_SHARED);
@@ -271,36 +229,12 @@ pg_tde_fetch_wal_keys(WalLocation start)
 	{
 		LWLockRelease(lock_pk);
 		elog(DEBUG1, "fetch WAL keys: no principal key");
-		return NULL;
+		return;
 	}
 
 	fd = pg_tde_open_wal_key_file_read(get_wal_key_file_path(), false, &read_pos);
 
 	keys_count = (lseek(fd, 0, SEEK_END) - sizeof(WalKeyFileHeader)) / sizeof(WalKeyFileEntry);
-
-	/*
-	 * If there is no keys, return a fake one (with the range 0-infinity) so
-	 * the reader won't try to check the disk all the time. This for the
-	 * walsender in case if WAL is unencrypted and never was.
-	 */
-	if (keys_count == 0)
-	{
-		WALKeyCacheRec *wal_rec;
-		WalEncryptionRange stub_range = {
-			.start = {.tli = 0, .lsn = InvalidXLogRecPtr},
-			.end = {.tli = MaxTimeLineID, .lsn = MaxXLogRecPtr},
-		};
-
-		wal_rec = pg_tde_add_wal_range_to_cache(&stub_range);
-
-#ifdef FRONTEND
-		/* The backend frees it after copying to the cache. */
-		pfree(principal_key);
-#endif
-		LWLockRelease(lock_pk);
-		CloseTransientFile(fd);
-		return wal_rec;
-	}
 
 	for (int file_idx = 0; file_idx < keys_count; file_idx++)
 	{
@@ -316,13 +250,9 @@ pg_tde_fetch_wal_keys(WalLocation start)
 			wal_location_cmp(entry.range_start, start) >= 0)
 		{
 			WalEncryptionRange range = {0};
-			WALKeyCacheRec *wal_rec;
 
 			pg_tde_wal_range_from_entry(&range, principal_key, &entry);
-			wal_rec = pg_tde_add_wal_range_to_cache(&range);
-
-			if (!return_wal_rec)
-				return_wal_rec = wal_rec;
+			callback(&range);
 		}
 	}
 #ifdef FRONTEND
@@ -330,68 +260,6 @@ pg_tde_fetch_wal_keys(WalLocation start)
 #endif
 	LWLockRelease(lock_pk);
 	CloseTransientFile(fd);
-
-	return return_wal_rec;
-}
-
-/*
- * In special cases we have to add one more record to the WAL key cache during
- * write (in the critical section, when we can't allocate). This method is a
- * helper to deal with that: when adding the key we may potentially allocate a
- * new cache record. This pre-allocates it so in the critical section we can
- * just use the already allocated object and add it to the cache.
- *
- * While this is somewhat a hack, it is also simple, safe, reliable, and way
- * easier to implement than to refactor the cache or the decryption/encryption
- * loop.
- */
-void
-pg_tde_wal_cache_extra_palloc(void)
-{
-#ifndef FRONTEND
-	MemoryContext oldCtx;
-
-	oldCtx = MemoryContextSwitchTo(TopMemoryContext);
-#endif
-	if (tde_wal_prealloc_record == NULL)
-	{
-		tde_wal_prealloc_record = palloc0_object(WALKeyCacheRec);
-	}
-#ifndef FRONTEND
-	MemoryContextSwitchTo(oldCtx);
-#endif
-}
-
-static WALKeyCacheRec *
-pg_tde_add_wal_range_to_cache(WalEncryptionRange *range)
-{
-	WALKeyCacheRec *wal_rec;
-#ifndef FRONTEND
-	MemoryContext oldCtx;
-
-	oldCtx = MemoryContextSwitchTo(TopMemoryContext);
-#endif
-	wal_rec = tde_wal_prealloc_record == NULL ? palloc0_object(WALKeyCacheRec) : tde_wal_prealloc_record;
-	tde_wal_prealloc_record = NULL;
-#ifndef FRONTEND
-	MemoryContextSwitchTo(oldCtx);
-#endif
-
-	wal_rec->range = *range;
-	wal_rec->crypt_ctx = NULL;
-	if (!tde_wal_key_last_rec)
-	{
-		tde_wal_key_last_rec = wal_rec;
-		tde_wal_key_cache = tde_wal_key_last_rec;
-	}
-	else
-	{
-		tde_wal_key_last_rec->next = wal_rec;
-		tde_wal_key_last_rec->range.end = wal_rec->range.start;
-		tde_wal_key_last_rec = wal_rec;
-	}
-
-	return wal_rec;
 }
 
 static int

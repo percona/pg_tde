@@ -8,6 +8,8 @@
 #include "postgres.h"
 #endif
 
+#include <openssl/evp.h>
+
 #include "access/xlog_internal.h"
 #include "access/xlog_smgr.h"
 #include "access/xloginsert.h"
@@ -31,6 +33,18 @@
 #include "storage/shmem.h"
 #endif
 
+/*
+ * TODO: For now it's a simple linked list which is no good. So consider having
+ * 		 dedicated WAL keys cache inside some proper data structure.
+ */
+typedef struct WALKeyCacheRec
+{
+	WalEncryptionRange range;
+	void	   *crypt_ctx;
+
+	struct WALKeyCacheRec *next;
+} WALKeyCacheRec;
+
 static void CalcXLogPageIVPrefix(TimeLineID tli, XLogRecPtr lsn, const unsigned char *base_iv, char *iv_prefix);
 static ssize_t tdeheap_xlog_seg_read(int fd, void *buf, size_t count, off_t offset,
 									 TimeLineID tli, XLogSegNo segno, int segSize);
@@ -51,6 +65,122 @@ static WalEncryptionRange CurrentWalEncryptionRange = {
 	.start = {.tli = 0, .lsn = InvalidXLogRecPtr},
 	.end = {.tli = MaxTimeLineID, .lsn = MaxXLogRecPtr},
 };
+
+static WALKeyCacheRec *tde_wal_key_cache = NULL;
+static WALKeyCacheRec *tde_wal_prealloc_record = NULL;
+static WALKeyCacheRec *tde_wal_key_last_rec = NULL;
+
+/*
+ * Returns last (the most recent) key for a given relation
+ */
+static WALKeyCacheRec *
+pg_tde_get_last_wal_key(void)
+{
+	return tde_wal_key_last_rec;
+}
+
+static WALKeyCacheRec *
+pg_tde_get_wal_cache_keys(void)
+{
+	return tde_wal_key_cache;
+}
+
+/*
+ * In special cases we have to add one more record to the WAL key cache during
+ * write (in the critical section, when we can't allocate). This method is a
+ * helper to deal with that: when adding the key we may potentially allocate a
+ * new cache record. This pre-allocates it so in the critical section we can
+ * just use the already allocated object and add it to the cache.
+ *
+ * While this is somewhat a hack, it is also simple, safe, reliable, and way
+ * easier to implement than to refactor the cache or the decryption/encryption
+ * loop.
+ */
+static void
+pg_tde_wal_cache_extra_palloc(void)
+{
+#ifndef FRONTEND
+	MemoryContext oldCtx;
+
+	oldCtx = MemoryContextSwitchTo(TopMemoryContext);
+#endif
+	if (tde_wal_prealloc_record == NULL)
+	{
+		tde_wal_prealloc_record = palloc0_object(WALKeyCacheRec);
+	}
+#ifndef FRONTEND
+	MemoryContextSwitchTo(oldCtx);
+#endif
+}
+
+static void
+pg_tde_add_wal_range_to_cache(const WalEncryptionRange *range)
+{
+	WALKeyCacheRec *wal_rec;
+#ifndef FRONTEND
+	MemoryContext oldCtx;
+
+	oldCtx = MemoryContextSwitchTo(TopMemoryContext);
+#endif
+	wal_rec = tde_wal_prealloc_record == NULL ? palloc0_object(WALKeyCacheRec) : tde_wal_prealloc_record;
+	tde_wal_prealloc_record = NULL;
+#ifndef FRONTEND
+	MemoryContextSwitchTo(oldCtx);
+#endif
+
+	wal_rec->range = *range;
+	wal_rec->crypt_ctx = NULL;
+	if (!tde_wal_key_last_rec)
+	{
+		tde_wal_key_last_rec = wal_rec;
+		tde_wal_key_cache = tde_wal_key_last_rec;
+	}
+	else
+	{
+		tde_wal_key_last_rec->next = wal_rec;
+		tde_wal_key_last_rec->range.end = wal_rec->range.start;
+		tde_wal_key_last_rec = wal_rec;
+	}
+}
+
+static void
+pg_tde_wal_cache_populate(WalLocation start)
+{
+	pg_tde_fetch_wal_keys(start, pg_tde_add_wal_range_to_cache);
+
+	/*
+	 * If there is no keys, add a fake one (with the range 0-infinity) so the
+	 * reader won't try to check the disk all the time. This for the walsender
+	 * in case if WAL is unencrypted and never was.
+	 */
+	if (tde_wal_key_cache == NULL)
+	{
+		WalEncryptionRange stub_range = {
+			.start = {.tli = 0, .lsn = InvalidXLogRecPtr},
+			.end = {.tli = MaxTimeLineID, .lsn = MaxXLogRecPtr},
+		};
+
+		pg_tde_add_wal_range_to_cache(&stub_range);
+	}
+}
+
+void
+pg_tde_free_wal_key_cache(void)
+{
+	WALKeyCacheRec *rec = tde_wal_key_cache;
+
+	while (rec != NULL)
+	{
+		WALKeyCacheRec *next = rec->next;
+
+		EVP_CIPHER_CTX_free(rec->crypt_ctx);
+		pfree(rec);
+		rec = next;
+	}
+
+	tde_wal_key_cache = NULL;
+	tde_wal_key_last_rec = NULL;
+}
 
 /*
  * Must be the same as in replication/walsender.c
@@ -288,7 +418,7 @@ TDEXLogSmgrInitWrite(bool encrypt_xlog, int key_len)
 		WalLocation start = {.tli = 1, .lsn = 0};
 
 		/* cache is empty, prefetch keys from disk */
-		pg_tde_fetch_wal_keys(start);
+		pg_tde_wal_cache_populate(start);
 		pg_tde_wal_cache_extra_palloc();
 	}
 
@@ -323,7 +453,7 @@ TDEXLogSmgrInitWriteOldKeys()
 		WalLocation start = {.tli = 1, .lsn = 0};
 
 		/* cache is empty, prefetch keys from disk */
-		pg_tde_fetch_wal_keys(start);
+		pg_tde_wal_cache_populate(start);
 	}
 }
 
@@ -493,7 +623,9 @@ TDEXLogCryptBuffer(const void *buf, void *out_buf, size_t count, off_t offset,
 		WalLocation start = {.tli = 1, .lsn = 0};
 
 		/* cache is empty, try to read keys from disk */
-		keys = pg_tde_fetch_wal_keys(start);
+		pg_tde_wal_cache_populate(start);
+
+		keys = pg_tde_get_wal_cache_keys();
 	}
 
 	write_key_lsn = TDEXLogGetEncKeyLsn();
@@ -513,7 +645,7 @@ TDEXLogCryptBuffer(const void *buf, void *out_buf, size_t count, off_t offset,
 		/* write has generated a new key, need to fetch it */
 		if (last_key != NULL && wal_location_cmp(last_key->range.start, write_loc) < 0)
 		{
-			pg_tde_fetch_wal_keys(write_loc);
+			pg_tde_wal_cache_populate(write_loc);
 
 			/* in case cache was empty before */
 			keys = pg_tde_get_wal_cache_keys();
