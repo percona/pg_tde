@@ -71,21 +71,6 @@ static WALKeyCacheRec *tde_wal_prealloc_record = NULL;
 static WALKeyCacheRec *tde_wal_key_last_rec = NULL;
 
 /*
- * Returns last (the most recent) key for a given relation
- */
-static WALKeyCacheRec *
-pg_tde_get_last_wal_key(void)
-{
-	return tde_wal_key_last_rec;
-}
-
-static WALKeyCacheRec *
-pg_tde_get_wal_cache_keys(void)
-{
-	return tde_wal_key_cache;
-}
-
-/*
  * In special cases we have to add one more record to the WAL key cache during
  * write (in the critical section, when we can't allocate). This method is a
  * helper to deal with that: when adding the key we may potentially allocate a
@@ -366,7 +351,6 @@ void
 TDEXLogSmgrInitWrite(bool encrypt_xlog, int key_len)
 {
 	WalEncryptionRange *range;
-	WALKeyCacheRec *keys;
 
 	/*
 	 * If the postmaster have done a "soft" restart after a backend crash, we
@@ -411,9 +395,7 @@ TDEXLogSmgrInitWrite(bool encrypt_xlog, int key_len)
 		}
 	}
 
-	keys = pg_tde_get_wal_cache_keys();
-
-	if (keys == NULL)
+	if (tde_wal_key_cache == NULL)
 	{
 		WalLocation start = {.tli = 1, .lsn = 0};
 
@@ -436,7 +418,6 @@ TDEXLogSmgrInitWrite(bool encrypt_xlog, int key_len)
 void
 TDEXLogSmgrInitWriteOldKeys()
 {
-	WALKeyCacheRec *keys;
 	WalEncryptionRange dummy = {
 		.type = WAL_ENCRYPTION_RANGE_UNENCRYPTED,
 		.start = {.tli = MaxTimeLineID, .lsn = MaxXLogRecPtr},
@@ -446,9 +427,7 @@ TDEXLogSmgrInitWriteOldKeys()
 	CurrentWalEncryptionRange = dummy;
 	TDEXLogSetEncKeyLocation(dummy.start);
 
-	keys = pg_tde_get_wal_cache_keys();
-
-	if (keys == NULL)
+	if (tde_wal_key_cache == NULL)
 	{
 		WalLocation start = {.tli = 1, .lsn = 0};
 
@@ -544,7 +523,7 @@ tde_ensure_xlog_key_location(WalLocation loc)
 
 	if (CurrentWalEncryptionRange.type != WAL_ENCRYPTION_RANGE_INVALID && !lastKeyUsable && afterWriteKey && !crashRecovery)
 	{
-		WALKeyCacheRec *last_key = pg_tde_get_last_wal_key();
+		WALKeyCacheRec *last_key = tde_wal_key_last_rec;
 
 		if (last_key == NULL || wal_location_cmp(last_key->range.start, loc) < 0)
 		{
@@ -613,26 +592,23 @@ void
 TDEXLogCryptBuffer(const void *buf, void *out_buf, size_t count, off_t offset,
 				   TimeLineID tli, XLogSegNo segno, int segSize)
 {
-	WALKeyCacheRec *keys = pg_tde_get_wal_cache_keys();
 	XLogRecPtr	write_key_lsn;
 	WalLocation data_end = {.tli = tli};
 	WalLocation data_start = {.tli = tli};
 
-	if (keys == NULL)
+	if (tde_wal_key_cache == NULL)
 	{
 		WalLocation start = {.tli = 1, .lsn = 0};
 
 		/* cache is empty, try to read keys from disk */
 		pg_tde_wal_cache_populate(start);
-
-		keys = pg_tde_get_wal_cache_keys();
 	}
 
 	write_key_lsn = TDEXLogGetEncKeyLsn();
 
 	if (!XLogRecPtrIsInvalid(write_key_lsn))
 	{
-		WALKeyCacheRec *last_key = pg_tde_get_last_wal_key();
+		WALKeyCacheRec *last_key = tde_wal_key_last_rec;
 		WalLocation write_loc = {.lsn = write_key_lsn};
 
 		/*
@@ -646,9 +622,6 @@ TDEXLogCryptBuffer(const void *buf, void *out_buf, size_t count, off_t offset,
 		if (last_key != NULL && wal_location_cmp(last_key->range.start, write_loc) < 0)
 		{
 			pg_tde_wal_cache_populate(write_loc);
-
-			/* in case cache was empty before */
-			keys = pg_tde_get_wal_cache_keys();
 		}
 	}
 
@@ -659,7 +632,7 @@ TDEXLogCryptBuffer(const void *buf, void *out_buf, size_t count, off_t offset,
 	 * TODO: this is higly ineffective. We should get rid of linked list and
 	 * search from the last key as this is what the walsender is useing.
 	 */
-	for (WALKeyCacheRec *curr_key = keys; curr_key != NULL; curr_key = curr_key->next)
+	for (WALKeyCacheRec *curr_key = tde_wal_key_cache; curr_key != NULL; curr_key = curr_key->next)
 	{
 #ifdef TDE_XLOG_DEBUG
 		elog(DEBUG1, "WAL key %u_%X/%X - %u_%X/%X, encrypted: %s",
