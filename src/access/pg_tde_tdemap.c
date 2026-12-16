@@ -861,7 +861,7 @@ pg_tde_has_smgr_key(RelFileLocator rel)
 
 	pg_tde_set_db_file_path(rel.dbOid, db_map_path);
 
-	if (access(db_map_path, F_OK) == -1)
+	if (access(db_map_path, F_OK) == -1 && errno == ENOENT)
 		return false;
 
 	LWLockAcquire(tde_lwlock_enc_keys(), LW_SHARED);
@@ -888,7 +888,7 @@ pg_tde_get_smgr_key(RelFileLocator rel)
 
 	pg_tde_set_db_file_path(rel.dbOid, db_map_path);
 
-	if (access(db_map_path, F_OK) == -1)
+	if (access(db_map_path, F_OK) == -1 && errno == ENOENT)
 		return NULL;
 
 	LWLockAcquire(lock_pk, LW_SHARED);
