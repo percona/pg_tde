@@ -507,7 +507,9 @@ pg_tde_find_map_entry(const RelFileLocator *rlocator, char *db_map_path, TDEMapE
 
 	Assert(rlocator != NULL);
 
-	map_fd = pg_tde_open_file_read(db_map_path, false, &curr_pos);
+	map_fd = pg_tde_open_file_read(db_map_path, true, &curr_pos);
+	if (map_fd < 0)
+		return false;
 
 	while (pg_tde_read_one_map_entry(map_fd, map_entry, &curr_pos, db_map_path, DEBUG1))
 	{
