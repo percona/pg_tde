@@ -54,10 +54,9 @@ typedef struct WalKeyFileEntry
 static WALKeyCacheRec *tde_wal_key_cache = NULL;
 static WALKeyCacheRec *tde_wal_prealloc_record = NULL;
 static WALKeyCacheRec *tde_wal_key_last_rec = NULL;
-static WalEncryptionRange *tde_wal_prealloc_range = NULL;
 
 static WALKeyCacheRec *pg_tde_add_wal_range_to_cache(WalEncryptionRange *cached_range);
-static WalEncryptionRange *pg_tde_wal_range_from_entry(const TDEPrincipalKey *principal_key, WalKeyFileEntry *entry);
+static void pg_tde_wal_range_from_entry(WalEncryptionRange *range, const TDEPrincipalKey *principal_key, WalKeyFileEntry *entry);
 static void pg_tde_initialize_wal_key_file_entry(WalKeyFileEntry *entry, const TDEPrincipalKey *principal_key, const WalEncryptionRange *range);
 static int	pg_tde_open_wal_key_file_basic(const char *filename, int flags, bool ignore_missing);
 static int	pg_tde_open_wal_key_file_read(const char *filename, bool ignore_missing, off_t *curr_pos);
@@ -243,7 +242,9 @@ pg_tde_read_last_wal_range(void)
 
 	pg_tde_read_one_wal_key_file_entry2(fd, keys_count - 1, &entry);
 
-	range = pg_tde_wal_range_from_entry(principal_key, &entry);
+	range = palloc0_object(WalEncryptionRange);
+
+	pg_tde_wal_range_from_entry(range, principal_key, &entry);
 #ifdef FRONTEND
 	pfree(principal_key);
 #endif
@@ -314,12 +315,11 @@ pg_tde_fetch_wal_keys(WalLocation start)
 			wal_location_valid(entry.range_start) &&
 			wal_location_cmp(entry.range_start, start) >= 0)
 		{
-			WalEncryptionRange *range = pg_tde_wal_range_from_entry(principal_key, &entry);
+			WalEncryptionRange range;
 			WALKeyCacheRec *wal_rec;
 
-			wal_rec = pg_tde_add_wal_range_to_cache(range);
-
-			pfree(range);
+			pg_tde_wal_range_from_entry(&range, principal_key, &entry);
+			wal_rec = pg_tde_add_wal_range_to_cache(&range);
 
 			if (!return_wal_rec)
 				return_wal_rec = wal_rec;
@@ -335,11 +335,15 @@ pg_tde_fetch_wal_keys(WalLocation start)
 }
 
 /*
- * In special cases, we have to add one more record to the WAL key cache during write (in the critical section, when we can't allocate).
- * This method is a helper to deal with that: when adding a single key, we potentially allocate 2 records.
- * These variables help preallocate them, so in the critical section we can just use the already allocated objects, and update the cache with them.
+ * In special cases we have to add one more record to the WAL key cache during
+ * write (in the critical section, when we can't allocate). This method is a
+ * helper to deal with that: when adding a the key we may potentially allocate
+ * a new cache record. This pre-allocates it so in the critical section we can
+ * just use the already allocated object and add it to the cache.
  *
- * While this is somewhat a hack, it is also simple, safe, reliable, and way easier to implement than to refactor the cache or the decryption/encryption loop.
+ * While this is somewhat a hack, it is also simple, safe, reliable, and way
+ * easier to implement than to refactor the cache or the decryption/encryption
+ * loop.
  */
 void
 pg_tde_wal_cache_extra_palloc(void)
@@ -352,10 +356,6 @@ pg_tde_wal_cache_extra_palloc(void)
 	if (tde_wal_prealloc_record == NULL)
 	{
 		tde_wal_prealloc_record = palloc0_object(WALKeyCacheRec);
-	}
-	if (tde_wal_prealloc_range == NULL)
-	{
-		tde_wal_prealloc_range = palloc0_object(WalEncryptionRange);
 	}
 #ifndef FRONTEND
 	MemoryContextSwitchTo(oldCtx);
@@ -586,13 +586,9 @@ pg_tde_write_wal_key_file_entry(const WalEncryptionRange *range,
 	CloseTransientFile(fd);
 }
 
-static WalEncryptionRange *
-pg_tde_wal_range_from_entry(const TDEPrincipalKey *principal_key, WalKeyFileEntry *entry)
+static void
+pg_tde_wal_range_from_entry(WalEncryptionRange *range, const TDEPrincipalKey *principal_key, WalKeyFileEntry *entry)
 {
-	WalEncryptionRange *range = tde_wal_prealloc_range == NULL ? palloc0_object(WalEncryptionRange) : tde_wal_prealloc_range;
-
-	tde_wal_prealloc_range = NULL;
-
 	Assert(principal_key);
 
 	range->type = entry->range_type;
@@ -610,8 +606,6 @@ pg_tde_wal_range_from_entry(const TDEPrincipalKey *principal_key, WalKeyFileEntr
 					   entry->aead_tag, MAP_ENTRY_AEAD_TAG_SIZE))
 		ereport(ERROR,
 				errmsg("Failed to decrypt key, incorrect principal key or corrupted key file"));
-
-	return range;
 }
 
 static void
@@ -704,7 +698,7 @@ pg_tde_perform_rotate_server_key(const TDEPrincipalKey *principal_key,
 	/* Read all entries until EOF */
 	while (1)
 	{
-		WalEncryptionRange *range;
+		WalEncryptionRange range;
 		WalKeyFileEntry read_map_entry;
 		WalKeyFileEntry write_map_entry;
 
@@ -712,10 +706,9 @@ pg_tde_perform_rotate_server_key(const TDEPrincipalKey *principal_key,
 			break;
 
 		/* Decrypt and re-encrypt key */
-		range = pg_tde_wal_range_from_entry(principal_key, &read_map_entry);
-		pg_tde_initialize_wal_key_file_entry(&write_map_entry, new_principal_key, range);
+		pg_tde_wal_range_from_entry(&range, principal_key, &read_map_entry);
+		pg_tde_initialize_wal_key_file_entry(&write_map_entry, new_principal_key, &range);
 		pg_tde_write_one_wal_key_file_entry(new_fd, &write_map_entry, &new_curr_pos, tmp_path);
-		pfree(range);
 	}
 
 	CloseTransientFile(old_fd);
