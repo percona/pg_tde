@@ -496,17 +496,19 @@ TDEXLogCryptBuffer(const void *buf, void *out_buf, size_t count, off_t offset,
 		keys = pg_tde_fetch_wal_keys(start);
 	}
 
-	/*
-	 * The barrier ensures that we always read a vaild TLI after the valid
-	 * LSN. See the comment in TDEXLogSetEncKeyLocation()
-	 */
 	write_key_lsn = TDEXLogGetEncKeyLsn();
-	pg_read_barrier();
 
 	if (!XLogRecPtrIsInvalid(write_key_lsn))
 	{
 		WALKeyCacheRec *last_key = pg_tde_get_last_wal_key();
-		WalLocation write_loc = {.tli = TDEXLogGetEncKeyTli(), .lsn = write_key_lsn};
+		WalLocation write_loc = {.lsn = write_key_lsn};
+
+		/*
+		 * The barrier ensures that we always read a valid TLI after the valid
+		 * LSN. See the comment in TDEXLogSetEncKeyLocation()
+		 */
+		pg_read_barrier();
+		write_loc.tli = TDEXLogGetEncKeyTli();
 
 		/* write has generated a new key, need to fetch it */
 		if (last_key != NULL && wal_location_cmp(last_key->range.start, write_loc) < 0)
