@@ -508,8 +508,10 @@ TDEXLogCryptBuffer(const void *buf, void *out_buf, size_t count, off_t offset,
 		WALKeyCacheRec *last_key = pg_tde_get_last_wal_key();
 		WalLocation write_loc = {.tli = TDEXLogGetEncKeyTli(), .lsn = write_key_lsn};
 
+		Assert(last_key != NULL);
+
 		/* write has generated a new key, need to fetch it */
-		if (last_key != NULL && wal_location_cmp(last_key->range.start, write_loc) < 0)
+		if (wal_location_cmp(last_key->range.start, write_loc) < 0)
 		{
 			pg_tde_fetch_wal_keys(write_loc);
 
