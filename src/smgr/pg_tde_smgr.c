@@ -25,13 +25,13 @@
 typedef enum TDEMgrRelationEncryptionStatus
 {
 	/* This is a plaintext relation */
-	RELATION_NOT_ENCRYPTED = 0,
+	RELATION_NOT_ENCRYPTED,
 
 	/* This is an encrypted relation, and we have the key available. */
-	RELATION_ENCRYPTED = 1,
+	RELATION_ENCRYPTED,
 
 	/* Encryption status is unknown */
-	RELATION_ENCRYPTION_UNKNOWN = 2,
+	RELATION_ENCRYPTION_UNKNOWN,
 } TDEMgrRelationEncryptionStatus;
 
 /*
