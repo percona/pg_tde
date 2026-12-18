@@ -58,6 +58,7 @@ static void bbstreamer_extractor_content(bbstreamer *streamer,
 										 bbstreamer_archive_context context);
 static void bbstreamer_extractor_finalize(bbstreamer *streamer);
 static void bbstreamer_extractor_free(bbstreamer *streamer);
+static void remove_pg_tde_key_dirs(const char *tde_dir);
 static void extract_directory(const char *filename, mode_t mode);
 static void extract_link(const char *filename, const char *linktarget);
 static FILE *create_file_for_extract(const char *filename, mode_t mode);
@@ -235,7 +236,14 @@ bbstreamer_extractor_content(bbstreamer *streamer, bbstreamer_member *member,
 
 			/* Dispatch based on file type. */
 			if (member->is_directory)
+			{
+				if (mystreamer->encrypted_wal &&
+					(strcmp(member->pathname, PG_TDE_DATA_DIR) == 0 ||
+					 strcmp(member->pathname, PG_TDE_DATA_DIR "/") == 0))
+					remove_pg_tde_key_dirs(mystreamer->filename);
+
 				extract_directory(mystreamer->filename, member->mode);
+			}
 			else if (member->is_link)
 			{
 				const char *linktarget = member->linktarget;
@@ -344,6 +352,37 @@ should_allow_existing_directory(const char *pathname)
 	}
 
 	return false;
+}
+
+/*
+ * Removes the key directories of databases from pg_tde the user has copied to
+ * the target for the server key. They may be stale by now, and the backup
+ * brings them from the source anyway.
+ */
+static void
+remove_pg_tde_key_dirs(const char *tde_dir)
+{
+	char	  **names;
+
+	names = pgfnames(tde_dir);
+	if (names == NULL)
+		pg_fatal("could not read directory \"%s\"", tde_dir);
+
+	for (char **name = names; *name != NULL; name++)
+	{
+		char		path[MAXPGPATH];
+		struct stat st;
+
+		snprintf(path, sizeof(path), "%s/%s", tde_dir, *name);
+
+		if (lstat(path, &st) != 0)
+			pg_fatal("could not stat file \"%s\": %m", path);
+
+		if (S_ISDIR(st.st_mode) && !rmtree(path, true))
+			pg_fatal("could not remove directory \"%s\"", path);
+	}
+
+	pgfnames_cleanup(names);
 }
 
 /*
