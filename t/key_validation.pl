@@ -30,11 +30,7 @@ corrupt_key_file("$keydir/db.keys");
 
 like(
 	$stderr,
-	qr/WARNING:  invalid key: data length is zero/,
-	'gets data length warning');
-like(
-	$stderr,
-	qr/ERROR:  failed to retrieve principal key "key1" from key provider "test-file-provider"\nDETAIL:  Invalid key/,
+	qr/ERROR:  failed to retrieve principal key "key1" from key provider "test-file-provider"\nDETAIL:  Invalid key: data length is zero/,
 	'gets error');
 
 (undef, undef, $stderr) = $node->psql('postgres',
@@ -43,11 +39,7 @@ like(
 
 like(
 	$stderr,
-	qr/WARNING:  invalid key: unsupported key length "4294967295"/,
-	'gets data length warning');
-like(
-	$stderr,
-	qr/ERROR:  failed to retrieve principal key "key2" from key provider "test-file-provider"\nDETAIL:  Invalid key/,
+	qr/ERROR:  failed to retrieve principal key "key2" from key provider "test-file-provider"\nDETAIL:  Invalid key: unsupported key length "4294967295"/,
 	'gets error');
 
 # Failed lookup is not the same as a missing key
@@ -62,7 +54,7 @@ $node->safe_psql('postgres',
 
 like(
 	$stderr,
-	qr/ERROR:  failed to check for existing key "key1" in key provider "partial-provider"\nDETAIL:  Data corrupted/,
+	qr/ERROR:  failed to retrieve principal key "key1" from key provider "partial-provider"\nDETAIL:  Data corrupted/,
 	'refuses to create key after failed lookup');
 is(-s "$keydir/partial.keys", 1, 'keyring file not extended');
 
@@ -106,7 +98,7 @@ like(
 
 like(
 	$stderr,
-	qr/ERROR:  failed to check for existing key "key3" in key provider "test-file-provider"\nDETAIL:  Resource not available/,
+	qr/ERROR:  failed to retrieve principal key "key3" from key provider "test-file-provider"\nDETAIL:  Resource not available/,
 	'refuses to add key after read error');
 
 rmdir("$keydir/db.keys") or die $!;
@@ -136,7 +128,7 @@ like(
 
 like(
 	$stderr,
-	qr/ERROR:  failed to check for existing key "key3" in key provider "test-file-provider"\nDETAIL:  Data corrupted/,
+	qr/ERROR:  failed to retrieve principal key "key3" from key provider "test-file-provider"\nDETAIL:  Data corrupted/,
 	'refuses to add key after partial record');
 is(-s "$keydir/db.keys", $keyfile_size + 1, 'keyring file not extended');
 
