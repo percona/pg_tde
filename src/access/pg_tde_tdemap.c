@@ -453,9 +453,7 @@ pg_tde_initialize_map_entry(TDEMapEntry *map_entry, const TDEPrincipalKey *princ
 	map_entry->type = MAP_ENTRY_TYPE_KEY;
 	memcpy(map_entry->key_base_iv, rel_key_data->base_iv, INTERNAL_KEY_IV_LEN);
 
-	Assert(rel_key_data->key_len == 16 || rel_key_data->key_len == 32);
-	map_entry->cipher = rel_key_data->key_len == 32 ? CIPHER_AES_256 : CIPHER_AES_128;	/* We support only those
-																						 * for now */
+	map_entry->cipher = pg_tde_key_length_to_cipher(rel_key_data->key_len);
 
 	if (!RAND_bytes(map_entry->entry_iv, MAP_ENTRY_IV_SIZE))
 		ereport(ERROR,
@@ -849,11 +847,13 @@ pg_tde_get_principal_key_info(Oid dbOid)
 }
 
 /*
- * Figures out whether a relation is encrypted or not, but without trying to
- * decrypt the key if it is.
+ * Figures out which cipher a relation is encrypted with, but without trying
+ * to decrypt the key.
+ *
+ * Returns false if the relation is not encrypted.
  */
 bool
-pg_tde_has_smgr_key(RelFileLocator rel)
+pg_tde_get_smgr_key_cipher(RelFileLocator rel, CipherType *cipher)
 {
 	bool		result;
 	TDEMapEntry map_entry;
@@ -871,6 +871,10 @@ pg_tde_has_smgr_key(RelFileLocator rel)
 	result = pg_tde_find_map_entry(&rel, db_map_path, &map_entry);
 
 	LWLockRelease(tde_lwlock_enc_keys());
+
+	if (result)
+		*cipher = map_entry.cipher;
+
 	return result;
 }
 

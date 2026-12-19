@@ -643,10 +643,7 @@ pg_tde_initialize_wal_key_file_entry(WalKeyFileEntry *entry,
 
 	memset(entry, 0, sizeof(WalKeyFileEntry));
 
-	Assert(range->key.key_len == 16 || range->key.key_len == 32);
-	entry->cipher = range->key.key_len == 32 ? CIPHER_AES_256 : CIPHER_AES_128; /* We support only those
-																				 * for now */
-
+	entry->cipher = pg_tde_key_length_to_cipher(range->key.key_len);
 	entry->range_type = range->type;
 	entry->range_start = range->start;
 	memcpy(entry->key_base_iv, range->key.base_iv, INTERNAL_KEY_IV_LEN);

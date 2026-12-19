@@ -26,6 +26,7 @@ my @tests = qw(
   partition_table
   pg_tde_is_encrypted
   recreate_storage
+  relation_cipher
   relocate
   tablespace
   toast_decrypt

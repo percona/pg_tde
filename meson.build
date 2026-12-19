@@ -99,6 +99,7 @@ install_data(
   'pg_tde--2.0--2.1.sql',
   'pg_tde--2.1--2.2.sql',
   'pg_tde--2.2--2.3.sql',
+  'pg_tde--2.3--next.sql',
   install_dir: sharedir / 'extension',
 )
 
