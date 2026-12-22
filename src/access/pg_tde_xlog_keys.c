@@ -16,7 +16,6 @@
 #include "catalog/tde_global_space.h"
 #include "catalog/tde_principal_key.h"
 #include "common/pg_tde_utils.h"
-#include "encryption/enc_aes.h"
 #include "encryption/enc_tde.h"
 #include "pg_tde.h"
 #include "utils/palloc.h"
@@ -598,12 +597,12 @@ pg_tde_wal_range_from_entry(WalEncryptionRange *range, const TDEPrincipalKey *pr
 	range->key.key_len = pg_tde_cipher_key_length(entry->cipher);
 
 	memcpy(range->key.base_iv, entry->key_base_iv, INTERNAL_KEY_IV_LEN);
-	if (!AesGcmDecrypt(principal_key->keyData, principal_key->keyLength,
-					   entry->entry_iv, MAP_ENTRY_IV_SIZE,
-					   (unsigned char *) entry, offsetof(WalKeyFileEntry, range_start),
-					   entry->encrypted_key_data, range->key.key_len,
-					   range->key.key,
-					   entry->aead_tag, MAP_ENTRY_AEAD_TAG_SIZE))
+	if (!tde_decrypt_aes_gcm(principal_key->keyData, principal_key->keyLength,
+							 entry->entry_iv, MAP_ENTRY_IV_SIZE,
+							 (unsigned char *) entry, offsetof(WalKeyFileEntry, range_start),
+							 entry->encrypted_key_data, range->key.key_len,
+							 range->key.key,
+							 entry->aead_tag, MAP_ENTRY_AEAD_TAG_SIZE))
 		ereport(ERROR,
 				errmsg("Failed to decrypt key, incorrect principal key or corrupted key file"));
 }
@@ -659,12 +658,12 @@ pg_tde_initialize_wal_key_file_entry(WalKeyFileEntry *entry,
 	 * write. The current AAD has a little sense now, so we might want not to
 	 * calculate it at all.
 	 */
-	AesGcmEncrypt(principal_key->keyData, principal_key->keyLength,
-				  entry->entry_iv, MAP_ENTRY_IV_SIZE,
-				  (unsigned char *) entry, offsetof(WalKeyFileEntry, range_start),
-				  range->key.key, range->key.key_len,
-				  entry->encrypted_key_data,
-				  entry->aead_tag, MAP_ENTRY_AEAD_TAG_SIZE);
+	tde_encrypt_aes_gcm(principal_key->keyData, principal_key->keyLength,
+						entry->entry_iv, MAP_ENTRY_IV_SIZE,
+						(unsigned char *) entry, offsetof(WalKeyFileEntry, range_start),
+						range->key.key, range->key.key_len,
+						entry->encrypted_key_data,
+						entry->aead_tag, MAP_ENTRY_AEAD_TAG_SIZE);
 }
 
 #ifndef FRONTEND
@@ -930,12 +929,12 @@ wal_range_from_entry_v1(WalKeyFileEntryV1 *entry, const TDEPrincipalKey *princip
 	range->key.key_len = sizeof(entry->encrypted_key_data);
 
 	memcpy(range->key.base_iv, entry->key_base_iv, sizeof(entry->key_base_iv));
-	if (!AesGcmDecrypt(principal_key->keyData, principal_key->keyLength,
-					   entry->entry_iv, sizeof(entry->entry_iv),
-					   (unsigned char *) entry, offsetof(WalKeyFileEntryV1, encrypted_key_data),
-					   entry->encrypted_key_data, range->key.key_len,
-					   range->key.key,
-					   entry->aead_tag, sizeof(entry->aead_tag)))
+	if (!tde_decrypt_aes_gcm(principal_key->keyData, principal_key->keyLength,
+							 entry->entry_iv, sizeof(entry->entry_iv),
+							 (unsigned char *) entry, offsetof(WalKeyFileEntryV1, encrypted_key_data),
+							 entry->encrypted_key_data, range->key.key_len,
+							 range->key.key,
+							 entry->aead_tag, sizeof(entry->aead_tag)))
 		ereport(ERROR,
 				errmsg("failed to decrypt key, incorrect principal key or corrupted key file %u", principal_key->keyLength));
 }

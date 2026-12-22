@@ -9,7 +9,6 @@
 
 #include "access/pg_tde_tdemap.h"
 #include "access/pg_tde_xlog.h"
-#include "encryption/enc_aes.h"
 #include "encryption/enc_tde.h"
 #include "pg_tde_guc.h"
 #include "pg_tde_event_capture.h"
