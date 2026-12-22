@@ -450,9 +450,8 @@ pg_tde_initialize_map_entry(TDEMapEntry *map_entry, const TDEPrincipalKey *princ
 	map_entry->spcOid = rlocator->spcOid;
 	map_entry->relNumber = rlocator->relNumber;
 	map_entry->type = MAP_ENTRY_TYPE_KEY;
+	map_entry->cipher = rel_key_data->cipher;
 	memcpy(map_entry->key_base_iv, rel_key_data->base_iv, INTERNAL_KEY_IV_LEN);
-
-	map_entry->cipher = pg_tde_key_length_to_cipher(rel_key_data->key_len);
 
 	if (!RAND_bytes(map_entry->entry_iv, MAP_ENTRY_IV_SIZE))
 		ereport(ERROR,
@@ -588,6 +587,7 @@ tde_decrypt_rel_key(const TDEPrincipalKey *principal_key, TDEMapEntry *map_entry
 				errmsg("Failed to decrypt key, incorrect principal key or corrupted key file"));
 
 	memcpy(key->base_iv, map_entry->key_base_iv, INTERNAL_KEY_IV_LEN);
+	key->cipher = map_entry->cipher;
 	key->key_len = key_len;
 
 	return key;
@@ -982,6 +982,7 @@ read_one_map_entry_v3(int fd, TDEMapEntryV3 *entry, off_t *offset, const char *p
 static void
 ikey_from_map_entry_v3(TDEMapEntryV3 *entry, const TDEPrincipalKey *principal_key, InternalKey *out)
 {
+	out->cipher = CIPHER_AES_128;
 	out->key_len = sizeof(entry->encrypted_key_data);
 
 	memcpy(out->base_iv, entry->key_base_iv, sizeof(entry->key_base_iv));
