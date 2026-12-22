@@ -42,10 +42,14 @@ extern void pg_tde_stream_crypt(const char *iv_prefix,
 								int key_len,
 								void **ctxPtr);
 
+extern void tde_crypto_init(void);
 extern void tde_decrypt_smgr_block(InternalKey *rel_key, ForkNumber forknum,
 								   BlockNumber blocknum, const unsigned char *in,
 								   unsigned char *out);
 extern void tde_encrypt_smgr_block(InternalKey *rel_key, ForkNumber forknum,
 								   BlockNumber blocknum, const unsigned char *in,
 								   unsigned char *out);
+extern bool tde_decrypt_aes_gcm(const unsigned char *key, int key_len, const unsigned char *iv, int iv_len, const unsigned char *aad, int aad_len, const unsigned char *in, int in_len, unsigned char *out, unsigned char *tag, int tag_len);
+extern void tde_encrypt_aes_gcm(const unsigned char *key, int key_len, const unsigned char *iv, int iv_len, const unsigned char *aad, int aad_len, const unsigned char *in, int in_len, unsigned char *out, unsigned char *tag, int tag_len);
+
 #endif							/* ENC_TDE_H */

@@ -19,7 +19,6 @@
 #include "catalog/tde_global_space.h"
 #include "catalog/tde_principal_key.h"
 #include "common/pg_tde_utils.h"
-#include "encryption/enc_aes.h"
 #include "encryption/enc_tde.h"
 #include "keyring/keyring_api.h"
 #include "pg_tde.h"
@@ -437,12 +436,12 @@ pg_tde_sign_principal_key_info(Oid dbOid, TDESignedPrincipalKeyInfo *signed_key_
 				errcode(ERRCODE_INTERNAL_ERROR),
 				errmsg("could not generate iv for key map: %s", ERR_error_string(ERR_get_error(), NULL)));
 
-	AesGcmEncrypt(principal_key->keyData, principal_key->keyLength,
-				  signed_key_info->sign_iv, MAP_ENTRY_IV_SIZE,
-				  (unsigned char *) &signed_key_info->data, sizeof(signed_key_info->data),
-				  (unsigned char *) "", 0,
-				  (unsigned char *) "",
-				  signed_key_info->aead_tag, MAP_ENTRY_AEAD_TAG_SIZE);
+	tde_encrypt_aes_gcm(principal_key->keyData, principal_key->keyLength,
+						signed_key_info->sign_iv, MAP_ENTRY_IV_SIZE,
+						(unsigned char *) &signed_key_info->data, sizeof(signed_key_info->data),
+						(unsigned char *) "", 0,
+						(unsigned char *) "",
+						signed_key_info->aead_tag, MAP_ENTRY_AEAD_TAG_SIZE);
 }
 
 static void
@@ -460,12 +459,12 @@ pg_tde_initialize_map_entry(TDEMapEntry *map_entry, const TDEPrincipalKey *princ
 				errcode(ERRCODE_INTERNAL_ERROR),
 				errmsg("could not generate iv for key map: %s", ERR_error_string(ERR_get_error(), NULL)));
 
-	AesGcmEncrypt(principal_key->keyData, principal_key->keyLength,
-				  map_entry->entry_iv, MAP_ENTRY_IV_SIZE,
-				  (unsigned char *) map_entry, offsetof(TDEMapEntry, entry_iv),
-				  rel_key_data->key, rel_key_data->key_len,
-				  map_entry->encrypted_key_data,
-				  map_entry->aead_tag, MAP_ENTRY_AEAD_TAG_SIZE);
+	tde_encrypt_aes_gcm(principal_key->keyData, principal_key->keyLength,
+						map_entry->entry_iv, MAP_ENTRY_IV_SIZE,
+						(unsigned char *) map_entry, offsetof(TDEMapEntry, entry_iv),
+						rel_key_data->key, rel_key_data->key_len,
+						map_entry->encrypted_key_data,
+						map_entry->aead_tag, MAP_ENTRY_AEAD_TAG_SIZE);
 }
 
 static void
@@ -563,12 +562,12 @@ pg_tde_count_encryption_keys(Oid dbOid, Oid spcOid)
 bool
 pg_tde_verify_principal_key_info(TDESignedPrincipalKeyInfo *signed_key_info, const KeyData *principal_key_data)
 {
-	return AesGcmDecrypt(principal_key_data->data, principal_key_data->len,
-						 signed_key_info->sign_iv, MAP_ENTRY_IV_SIZE,
-						 (unsigned char *) &signed_key_info->data, sizeof(signed_key_info->data),
-						 (unsigned char *) "", 0,
-						 (unsigned char *) "",
-						 signed_key_info->aead_tag, MAP_ENTRY_AEAD_TAG_SIZE);
+	return tde_decrypt_aes_gcm(principal_key_data->data, principal_key_data->len,
+							   signed_key_info->sign_iv, MAP_ENTRY_IV_SIZE,
+							   (unsigned char *) &signed_key_info->data, sizeof(signed_key_info->data),
+							   (unsigned char *) "", 0,
+							   (unsigned char *) "",
+							   signed_key_info->aead_tag, MAP_ENTRY_AEAD_TAG_SIZE);
 }
 
 static InternalKey *
@@ -579,12 +578,12 @@ tde_decrypt_rel_key(const TDEPrincipalKey *principal_key, TDEMapEntry *map_entry
 
 	Assert(principal_key);
 
-	if (!AesGcmDecrypt(principal_key->keyData, principal_key->keyLength,
-					   map_entry->entry_iv, MAP_ENTRY_IV_SIZE,
-					   (unsigned char *) map_entry, offsetof(TDEMapEntry, entry_iv),
-					   map_entry->encrypted_key_data, key_len,
-					   key->key,
-					   map_entry->aead_tag, MAP_ENTRY_AEAD_TAG_SIZE))
+	if (!tde_decrypt_aes_gcm(principal_key->keyData, principal_key->keyLength,
+							 map_entry->entry_iv, MAP_ENTRY_IV_SIZE,
+							 (unsigned char *) map_entry, offsetof(TDEMapEntry, entry_iv),
+							 map_entry->encrypted_key_data, key_len,
+							 key->key,
+							 map_entry->aead_tag, MAP_ENTRY_AEAD_TAG_SIZE))
 		ereport(ERROR,
 				errmsg("Failed to decrypt key, incorrect principal key or corrupted key file"));
 
@@ -986,12 +985,12 @@ ikey_from_map_entry_v3(TDEMapEntryV3 *entry, const TDEPrincipalKey *principal_ke
 	out->key_len = sizeof(entry->encrypted_key_data);
 
 	memcpy(out->base_iv, entry->key_base_iv, sizeof(entry->key_base_iv));
-	if (!AesGcmDecrypt(principal_key->keyData, principal_key->keyLength,
-					   entry->entry_iv, sizeof(entry->entry_iv),
-					   (unsigned char *) entry, offsetof(TDEMapEntryV3, encrypted_key_data),
-					   entry->encrypted_key_data, out->key_len,
-					   out->key,
-					   entry->aead_tag, sizeof(entry->aead_tag)))
+	if (!tde_decrypt_aes_gcm(principal_key->keyData, principal_key->keyLength,
+							 entry->entry_iv, sizeof(entry->entry_iv),
+							 (unsigned char *) entry, offsetof(TDEMapEntryV3, encrypted_key_data),
+							 entry->encrypted_key_data, out->key_len,
+							 out->key,
+							 entry->aead_tag, sizeof(entry->aead_tag)))
 		ereport(ERROR,
 				errmsg("failed to decrypt key, incorrect principal key or corrupted key file"));
 }
