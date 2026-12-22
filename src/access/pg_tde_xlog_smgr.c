@@ -233,7 +233,7 @@ TDEXLogSmgrInit()
  * generate a key in that case (which we do now).
  */
 void
-TDEXLogSmgrInitWrite(bool encrypt_xlog, int key_len)
+TDEXLogSmgrInitWrite(bool encrypt_xlog, CipherType cipher)
 {
 	WalEncryptionRange *range;
 	WALKeyCacheRec *keys;
@@ -268,11 +268,11 @@ TDEXLogSmgrInitWrite(bool encrypt_xlog, int key_len)
 		 */
 		if (encrypt_xlog)
 		{
-			pg_tde_create_wal_range(&CurrentWalEncryptionRange, WAL_ENCRYPTION_RANGE_ENCRYPTED, key_len);
+			pg_tde_create_wal_range(&CurrentWalEncryptionRange, WAL_ENCRYPTION_RANGE_ENCRYPTED, cipher);
 		}
 		else if (range && range->type == WAL_ENCRYPTION_RANGE_ENCRYPTED)
 		{
-			pg_tde_create_wal_range(&CurrentWalEncryptionRange, WAL_ENCRYPTION_RANGE_UNENCRYPTED, key_len);
+			pg_tde_create_wal_range(&CurrentWalEncryptionRange, WAL_ENCRYPTION_RANGE_UNENCRYPTED, cipher);
 		}
 		else if (range)
 		{
@@ -379,6 +379,7 @@ TDEXLogWriteEncryptedPages(int fd, const void *buf, size_t count, off_t offset,
 						(char *) buf,
 						count,
 						enc_buff,
+						range->key.cipher,
 						range->key.key,
 						range->key.key_len,
 						&EncryptionCryptCtx);
@@ -589,9 +590,6 @@ TDEXLogCryptBuffer(const void *buf, void *out_buf, size_t count, off_t offset,
 
 				Assert(dec_off >= offset);
 
-				CalcXLogPageIVPrefix(tli, segno, curr_key->range.key.base_iv,
-									 iv_prefix);
-
 				/*
 				 * We have reached the end of the segment
 				 */
@@ -608,11 +606,15 @@ TDEXLogCryptBuffer(const void *buf, void *out_buf, size_t count, off_t offset,
 					 dec_off, dec_off - offset, dec_sz, curr_key->range.start.tli, LSN_FORMAT_ARGS(curr_key->range.start.lsn));
 #endif
 
+				CalcXLogPageIVPrefix(tli, segno, curr_key->range.key.base_iv,
+									 iv_prefix);
+
 				pg_tde_stream_crypt(iv_prefix,
 									dec_off,
 									dec_buf,
 									dec_sz,
 									o_buf,
+									curr_key->range.key.cipher,
 									curr_key->range.key.key,
 									curr_key->range.key.key_len,
 									&curr_key->crypt_ctx);

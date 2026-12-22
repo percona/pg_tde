@@ -88,7 +88,7 @@ tde_shmem_startup(void)
 
 	TDEXLogSmgrInit();
 	pg_tde_migrate_internal_keys();
-	TDEXLogSmgrInitWrite(EncryptXLog, KeyLength);
+	TDEXLogSmgrInitWrite(EncryptXLog, Cipher);
 
 	LWLockRelease(AddinShmemInitLock);
 }

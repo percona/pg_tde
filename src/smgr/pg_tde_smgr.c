@@ -102,7 +102,7 @@ tde_smgr_create_key(const RelFileLocatorBackend *smgr_rlocator)
 {
 	InternalKey *key = palloc_object(InternalKey);
 
-	pg_tde_generate_internal_key(key, KeyLength);
+	pg_tde_generate_internal_key(key, Cipher);
 
 	if (RelFileLocatorBackendIsTemp(*smgr_rlocator))
 		tde_smgr_save_temp_key(&smgr_rlocator->locator, key);
@@ -120,7 +120,7 @@ tde_smgr_create_key_redo(const RelFileLocator *rlocator)
 {
 	InternalKey key;
 
-	pg_tde_generate_internal_key(&key, KeyLength);
+	pg_tde_generate_internal_key(&key, Cipher);
 	pg_tde_save_smgr_key(*rlocator, &key, false);
 }
 
@@ -265,7 +265,7 @@ tde_smgr_rel_get_cipher(SMgrRelation reln, CipherType *cipher)
 	if (tdereln->encryption_status != RELATION_ENCRYPTED)
 		return false;
 
-	*cipher = pg_tde_key_length_to_cipher(tdereln->relKey.key_len);
+	*cipher = tdereln->relKey.cipher;
 	return true;
 }
 
@@ -773,7 +773,7 @@ tde_smgr_get_temp_key_cipher(const RelFileLocator *rel, CipherType *cipher)
 	if (entry == NULL)
 		return false;
 
-	*cipher = pg_tde_key_length_to_cipher(entry->key.key_len);
+	*cipher = entry->key.cipher;
 	return true;
 }
 

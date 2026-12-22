@@ -19,7 +19,6 @@ typedef enum CipherType
 } CipherType;
 
 extern uint32 pg_tde_cipher_key_length(CipherType cipher);
-extern CipherType pg_tde_key_length_to_cipher(uint32 key_len);
 extern const char *pg_tde_cipher_name(CipherType cipher);
 
 #define INTERNAL_KEY_MAX_LEN 32 /* Max size of an Internal Key */
@@ -27,17 +26,19 @@ extern const char *pg_tde_cipher_name(CipherType cipher);
 
 typedef struct InternalKey
 {
+	uint32		cipher;
 	uint32		key_len;
 	uint8		base_iv[INTERNAL_KEY_IV_LEN];
 	uint8		key[INTERNAL_KEY_MAX_LEN];
 } InternalKey;
 
-extern void pg_tde_generate_internal_key(InternalKey *int_key, int key_len);
+extern void pg_tde_generate_internal_key(InternalKey *int_key, CipherType cipher);
 extern void pg_tde_stream_crypt(const char *iv_prefix,
 								uint32 start_offset,
 								const char *data,
 								uint32 data_len,
 								char *out,
+								CipherType cipher,
 								const uint8 *key,
 								int key_len,
 								void **ctxPtr);

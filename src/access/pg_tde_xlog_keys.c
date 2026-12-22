@@ -160,7 +160,7 @@ pg_tde_wal_last_range_set_location(WalLocation loc)
  * with the actual lsn by the first WAL write.
  */
 void
-pg_tde_create_wal_range(WalEncryptionRange *range, WalEncryptionRangeType type, int key_len)
+pg_tde_create_wal_range(WalEncryptionRange *range, WalEncryptionRangeType type, CipherType cipher)
 {
 	TDEPrincipalKey *principal_key;
 
@@ -181,7 +181,7 @@ pg_tde_create_wal_range(WalEncryptionRange *range, WalEncryptionRangeType type, 
 	range->end.lsn = MaxXLogRecPtr;
 	range->end.tli = MaxTimeLineID;
 
-	pg_tde_generate_internal_key(&range->key, key_len);
+	pg_tde_generate_internal_key(&range->key, cipher);
 
 	pg_tde_write_wal_key_file_entry(range, principal_key);
 
@@ -594,6 +594,7 @@ pg_tde_wal_range_from_entry(WalEncryptionRange *range, const TDEPrincipalKey *pr
 	range->start = entry->range_start;
 	range->end.tli = MaxTimeLineID;
 	range->end.lsn = MaxXLogRecPtr;
+	range->key.cipher = entry->cipher;
 	range->key.key_len = pg_tde_cipher_key_length(entry->cipher);
 
 	memcpy(range->key.base_iv, entry->key_base_iv, INTERNAL_KEY_IV_LEN);
@@ -642,7 +643,7 @@ pg_tde_initialize_wal_key_file_entry(WalKeyFileEntry *entry,
 
 	memset(entry, 0, sizeof(WalKeyFileEntry));
 
-	entry->cipher = pg_tde_key_length_to_cipher(range->key.key_len);
+	entry->cipher = range->key.cipher;
 	entry->range_type = range->type;
 	entry->range_start = range->start;
 	memcpy(entry->key_base_iv, range->key.base_iv, INTERNAL_KEY_IV_LEN);
@@ -926,6 +927,7 @@ wal_range_from_entry_v1(WalKeyFileEntryV1 *entry, const TDEPrincipalKey *princip
 	range->start = entry->range_start;
 	range->end.tli = MaxTimeLineID;
 	range->end.lsn = MaxXLogRecPtr;
+	range->key.cipher = CIPHER_AES_128;
 	range->key.key_len = sizeof(entry->encrypted_key_data);
 
 	memcpy(range->key.base_iv, entry->key_base_iv, sizeof(entry->key_base_iv));

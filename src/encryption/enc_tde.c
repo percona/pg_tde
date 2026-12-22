@@ -54,27 +54,6 @@ pg_tde_cipher_key_length(CipherType cipher)
 }
 
 /*
- * Returns the cipher type corresponding to the given key length.
- * For now it works because we only support AES-128 and AES-256 keys.
- * TODO: We need store the cipher type along with the key length to properly determine the cipher in the future.
- */
-CipherType
-pg_tde_key_length_to_cipher(uint32 key_len)
-{
-	switch (key_len)
-	{
-		case KEY_DATA_SIZE_128:
-			return CIPHER_AES_128;
-		case KEY_DATA_SIZE_256:
-			return CIPHER_AES_256;
-
-		default:
-			elog(ERROR, "failed to get cipher from the unsupported key length %u",
-				 key_len);
-	}
-}
-
-/*
  * Returns cipher name.
  */
 const char *
@@ -94,9 +73,11 @@ pg_tde_cipher_name(CipherType cipher)
 }
 
 void
-pg_tde_generate_internal_key(InternalKey *int_key, int key_len)
+pg_tde_generate_internal_key(InternalKey *int_key, CipherType cipher)
 {
-	Assert(key_len == 16 || key_len == 32);
+	uint32		key_len = pg_tde_cipher_key_length(cipher);
+
+	Assert(key_len <= sizeof(int_key->key));
 
 	/*
 	 * key_len might be less then a size of the memory allocated for the key,
@@ -115,6 +96,7 @@ pg_tde_generate_internal_key(InternalKey *int_key, int key_len)
 				errmsg("could not generate IV: %s",
 					   ERR_error_string(ERR_get_error(), NULL)));
 
+	int_key->cipher = cipher;
 	int_key->key_len = key_len;
 }
 
@@ -175,23 +157,25 @@ tde_crypto_init(void)
  */
 
 static void
-aes_ecb_encrypt(EVP_CIPHER_CTX **ctxPtr, const unsigned char *key, int key_len, const unsigned char *in, int in_len, unsigned char *out)
+aes_ecb_encrypt(EVP_CIPHER_CTX **ctxPtr, CipherType cipher, const unsigned char *key, int key_len, const unsigned char *in, int in_len, unsigned char *out)
 {
 	int			out_len;
 
 	if (*ctxPtr == NULL)
 	{
-		const EVP_CIPHER *cipher;
+		const EVP_CIPHER *evp_cipher;
 
-		Assert(key_len == 16 || key_len == 32);
-		cipher = key_len == 32 ? cipher_ctr_ecb_256 : cipher_ctr_ecb_128;
-		Assert(cipher != NULL);
+		Assert(cipher == CIPHER_AES_128 || cipher == CIPHER_AES_256);
+		evp_cipher = cipher == CIPHER_AES_256 ? cipher_ctr_ecb_256 : cipher_ctr_ecb_128;
+		Assert(evp_cipher != NULL);
 
 		*ctxPtr = EVP_CIPHER_CTX_new();
 
-		if (EVP_CipherInit_ex(*ctxPtr, cipher, NULL, key, NULL, 1) == 0)
+		if (EVP_CipherInit_ex(*ctxPtr, evp_cipher, NULL, key, NULL, 1) == 0)
 			ereport(ERROR,
 					errmsg("EVP_CipherInit_ex failed. OpenSSL error: %s", ERR_error_string(ERR_get_error(), NULL)));
+
+		Assert(EVP_CIPHER_CTX_key_length(*ctxPtr) == key_len);
 
 		EVP_CIPHER_CTX_set_padding(*ctxPtr, 0);
 	}
@@ -209,7 +193,7 @@ aes_ecb_encrypt(EVP_CIPHER_CTX **ctxPtr, const unsigned char *key, int key_len, 
  * This function assumes that the out buffer is big enough: at least (blockNumber2 - blockNumber1) * 16 bytes
  */
 static void
-aes_ctr_encrypted_zero_blocks(void *ctxPtr, const unsigned char *key, int key_len, const char *iv_prefix, uint64_t blockNumber1, uint64_t blockNumber2, unsigned char *out)
+aes_ctr_encrypted_zero_blocks(void *ctxPtr, CipherType cipher, const unsigned char *key, int key_len, const char *iv_prefix, uint64_t blockNumber1, uint64_t blockNumber2, unsigned char *out)
 {
 	unsigned char *p;
 
@@ -231,7 +215,7 @@ aes_ctr_encrypted_zero_blocks(void *ctxPtr, const unsigned char *key, int key_le
 		p += sizeof(j);
 	}
 
-	aes_ecb_encrypt(ctxPtr, key, key_len, out, p - out, out);
+	aes_ecb_encrypt(ctxPtr, cipher, key, key_len, out, p - out, out);
 }
 
 /*
@@ -269,6 +253,7 @@ pg_tde_stream_crypt(const char *iv_prefix,
 					const char *data,
 					uint32 data_len,
 					char *out,
+					CipherType cipher,
 					const uint8 *key,
 					int key_len,
 					void **ctxPtr)
@@ -293,7 +278,7 @@ pg_tde_stream_crypt(const char *iv_prefix,
 		uint32		key_offset;
 		uint64		batch_end_block = Min(batch_start_block + NUM_AES_BLOCKS_IN_BATCH, aes_end_block);
 
-		aes_ctr_encrypted_zero_blocks(ctxPtr, key, key_len, iv_prefix, batch_start_block, batch_end_block, enc_key);
+		aes_ctr_encrypted_zero_blocks(ctxPtr, cipher, key, key_len, iv_prefix, batch_start_block, batch_end_block, enc_key);
 
 #ifdef ENCRYPTION_DEBUG
 		{
@@ -363,16 +348,17 @@ calc_block_iv(ForkNumber forknum, BlockNumber bn, const unsigned char *base_iv, 
  * re-used with different key and IV.
  */
 static void
-aes_run_cbc(bool enc, const unsigned char *key, int key_len, const unsigned char *iv, const unsigned char *in, int in_len, unsigned char *out)
+aes_run_cbc(bool enc, CipherType cipher, const unsigned char *key, int key_len, const unsigned char *iv, const unsigned char *in, int in_len, unsigned char *out)
 {
 	int			out_len;
 	int			out_len_final;
 	EVP_CIPHER_CTX *ctx;
 
-	Assert(key_len == 16 || key_len == 32);
-	ctx = key_len == 32 ? ctx_cbc_256 : ctx_cbc_128;
+	Assert(cipher == CIPHER_AES_128 || cipher == CIPHER_AES_256);
+	ctx = cipher == CIPHER_AES_256 ? ctx_cbc_256 : ctx_cbc_128;
 
 	Assert(ctx != NULL);
+	Assert(EVP_CIPHER_CTX_key_length(ctx) == key_len);
 	Assert(in_len % EVP_CIPHER_CTX_block_size(ctx) == 0);
 
 	if (EVP_CipherInit_ex(ctx, NULL, NULL, key, iv, enc ? 1 : 0) == 0)
@@ -424,7 +410,7 @@ tde_decrypt_smgr_block(InternalKey *rel_key, ForkNumber forknum, BlockNumber blo
 
 	calc_block_iv(forknum, blocknum, rel_key->base_iv, iv);
 
-	aes_run_cbc(false, rel_key->key, rel_key->key_len, iv, in, BLCKSZ, out);
+	aes_run_cbc(false, rel_key->cipher, rel_key->key, rel_key->key_len, iv, in, BLCKSZ, out);
 }
 
 void
@@ -434,7 +420,7 @@ tde_encrypt_smgr_block(InternalKey *rel_key, ForkNumber forknum, BlockNumber blo
 
 	calc_block_iv(forknum, blocknum, rel_key->base_iv, iv);
 
-	aes_run_cbc(true, rel_key->key, rel_key->key_len, iv, in, BLCKSZ, out);
+	aes_run_cbc(true, rel_key->cipher, rel_key->key, rel_key->key_len, iv, in, BLCKSZ, out);
 }
 
 void
