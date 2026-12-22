@@ -178,13 +178,13 @@ static void
 aes_ecb_encrypt(EVP_CIPHER_CTX **ctxPtr, const unsigned char *key, int key_len, const unsigned char *in, int in_len, unsigned char *out)
 {
 	int			out_len;
-	const EVP_CIPHER *cipher;
-
-	Assert(key_len == 16 || key_len == 32);
-	cipher = key_len == 32 ? cipher_ctr_ecb_256 : cipher_ctr_ecb_128;
 
 	if (*ctxPtr == NULL)
 	{
+		const EVP_CIPHER *cipher;
+
+		Assert(key_len == 16 || key_len == 32);
+		cipher = key_len == 32 ? cipher_ctr_ecb_256 : cipher_ctr_ecb_128;
 		Assert(cipher != NULL);
 
 		*ctxPtr = EVP_CIPHER_CTX_new();
