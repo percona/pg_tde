@@ -12,7 +12,7 @@
 extern Size TDEXLogSmgrShmemSize(void);
 extern void TDEXLogSmgrShmemInit(void);
 extern void TDEXLogSmgrInit(void);
-extern void TDEXLogSmgrInitWrite(bool encrypt_xlog, int key_len);
+extern void TDEXLogSmgrInitWrite(bool encrypt_xlog, CipherType cipher);
 extern void TDEXLogSmgrInitWriteOldKeys(void);
 
 extern void TDEXLogCryptBuffer(const void *buf, void *out_buf, size_t count, off_t offset,
@@ -28,7 +28,7 @@ static inline void
 TDEXLogSmgrInitUnencryptedWrite(void)
 {
 	/* The key length does not matter for unencrypted writes. */
-	TDEXLogSmgrInitWrite(false, KEY_DATA_SIZE_128);
+	TDEXLogSmgrInitWrite(false, CIPHER_AES_128);
 }
 
 #endif							/* PG_TDE_XLOGSMGR_H */

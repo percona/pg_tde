@@ -87,10 +87,10 @@ ValidateKey(const KeyData *key, const char *key_name)
  * TODO: Avoid the global state here
  */
 #ifndef FRONTEND
-	if (key->len != KeyLength)
+	if (key->len != pg_tde_cipher_key_length(Cipher))
 	{
 		ereport(WARNING,
-				errmsg("length \"%u\" of key \"%s\" does not match the length \"%d\" of the current cipher setting", key->len, key_name, KeyLength),
+				errmsg("length \"%u\" of key \"%s\" does not match the length \"%d\" of the current cipher setting", key->len, key_name, pg_tde_cipher_key_length(Cipher)),
 				errhint("Create a new principal key and set it instead of the current one."));
 	}
 #endif

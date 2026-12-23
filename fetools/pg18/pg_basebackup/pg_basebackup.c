@@ -52,7 +52,7 @@
 
 #define ERRCODE_DATA_CORRUPTED	"XX001"
 
-#define KEY_DATA_SIZE_DEFAULT 1
+#define CIPHER_DEFAULT -1
 
 typedef struct TablespaceListCell
 {
@@ -152,7 +152,8 @@ static bool showprogress = false;
 static bool estimatesize = true;
 static int	verbose = 0;
 static IncludeWal includewal = STREAM_WAL;
-static int	encrypt_wal_key_len = 0;
+static bool encrypt_wal = false;
+static int	encrypt_wal_cipher = CIPHER_DEFAULT;
 static bool fastcheckpoint = false;
 static bool writerecoveryconf = false;
 static bool do_sync = true;
@@ -579,7 +580,7 @@ LogStreamerMain(logstreamer_param *param)
 	stream.synchronous = false;
 	/* fsync happens at the end of pg_basebackup for all data */
 	stream.do_sync = false;
-	stream.encrypt = encrypt_wal_key_len;
+	stream.encrypt = encrypt_wal;
 	stream.mark_done = true;
 	stream.partial_suffix = NULL;
 	stream.replication_slot = replication_slot;
@@ -673,11 +674,11 @@ StartLogStreamer(char *startpos, uint32 timeline, char *sysidentifier,
 			 PQserverVersion(conn) < MINIMUM_VERSION_FOR_PG_WAL ?
 			 "pg_xlog" : "pg_wal");
 
-	if (encrypt_wal_key_len)
+	if (encrypt_wal)
 	{
 		char		tdedir[MAXPGPATH];
 		TDEPrincipalKey *principalKey;
-		int			keyLength = KEY_DATA_SIZE_128;
+		CipherType	cipher;
 
 		snprintf(tdedir, sizeof(tdedir), "%s/%s", basedir, PG_TDE_DATA_DIR);
 		pg_tde_fe_init(tdedir);
@@ -696,17 +697,16 @@ StartLogStreamer(char *startpos, uint32 timeline, char *sysidentifier,
 		 * If no cipher was specified then we try to get the key length from
 		 * the principal key. And keep 128 bit if no luck with that.
 		 */
-		if (encrypt_wal_key_len != KEY_DATA_SIZE_DEFAULT)
-		{
-			keyLength = encrypt_wal_key_len;
-		}
-		else if (principalKey->keyLength == KEY_DATA_SIZE_128 ||
-				 principalKey->keyLength == KEY_DATA_SIZE_256)
-		{
-			keyLength = principalKey->keyLength;
-		}
+		if (encrypt_wal_cipher != CIPHER_DEFAULT)
+			cipher = encrypt_wal_cipher;
+		else if (principalKey->keyLength == KEY_DATA_SIZE_128)
+			cipher = CIPHER_AES_128;
+		else if (principalKey->keyLength == KEY_DATA_SIZE_256)
+			cipher = CIPHER_AES_256;
+		else
+			cipher = CIPHER_AES_128;
 
-		TDEXLogSmgrInitWrite(true, keyLength);
+		TDEXLogSmgrInitWrite(true, cipher);
 	}
 
 	/* Temporary replication slots are only supported in 10 and newer */
@@ -1297,7 +1297,7 @@ CreateBackupStreamer(char *archive_name, char *spclocation,
 	if (inject_manifest)
 		manifest_inject_streamer = streamer;
 
-	streamer = astreamer_pg_tde_injector_new(streamer, encrypt_wal_key_len);
+	streamer = astreamer_pg_tde_injector_new(streamer, encrypt_wal);
 
 	/*
 	 * If this is the main tablespace and we're supposed to write recovery
@@ -2602,17 +2602,17 @@ main(int argc, char **argv)
 							 optarg);
 				break;
 			case 'E':
-				encrypt_wal_key_len = KEY_DATA_SIZE_DEFAULT;
+				encrypt_wal = true;
 
 				if (optarg)
 				{
 					if (strcmp(optarg, "aes_128") == 0)
 					{
-						encrypt_wal_key_len = KEY_DATA_SIZE_128;
+						encrypt_wal_cipher = CIPHER_AES_128;
 					}
 					else if (strcmp(optarg, "aes_256") == 0)
 					{
-						encrypt_wal_key_len = KEY_DATA_SIZE_256;
+						encrypt_wal_cipher = CIPHER_AES_256;
 					}
 					else
 						pg_fatal("invalid encryption option \"%s\", must be \"aes_128\" or \"aes_256\"",
@@ -2800,7 +2800,7 @@ main(int argc, char **argv)
 	/*
 	 * Sanity checks for WAL encryption.
 	 */
-	if (encrypt_wal_key_len)
+	if (encrypt_wal)
 	{
 		if (includewal != STREAM_WAL)
 		{
