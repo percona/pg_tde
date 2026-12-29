@@ -726,10 +726,7 @@ json_mountinfo_object_field_start(void *state, char *fname, bool isnull)
 			if (parse->level == 0)
 			{
 				if (strcmp(fname, "data") == 0)
-				{
 					parse->state = JRESP_MOUNT_INFO_EXPECT_DATA_START;
-					break;
-				}
 			}
 			break;
 
@@ -737,16 +734,9 @@ json_mountinfo_object_field_start(void *state, char *fname, bool isnull)
 			if (parse->level == 1)
 			{
 				if (strcmp(fname, "type") == 0)
-				{
 					parse->state = JRESP_MOUNT_INFO_EXPECT_TYPE_VALUE;
-					break;
-				}
-
-				if (strcmp(fname, "options") == 0)
-				{
+				else if (strcmp(fname, "options") == 0)
 					parse->state = JRESP_MOUNT_INFO_EXPECT_OPTIONS_START;
-					break;
-				}
 			}
 			break;
 
@@ -754,10 +744,7 @@ json_mountinfo_object_field_start(void *state, char *fname, bool isnull)
 			if (parse->level == 2)
 			{
 				if (strcmp(fname, "version") == 0)
-				{
 					parse->state = JRESP_MOUNT_INFO_EXPECT_VERSION_VALUE;
-					break;
-				}
 			}
 			break;
 
