@@ -25,7 +25,7 @@
 #include "catalog/tde_global_space.h"
 #include "catalog/tde_keyring.h"
 #include "catalog/tde_principal_key.h"
-#include "encryption/enc_aes.h"
+#include "encryption/enc_tde.h"
 #include "pg_tde.h"
 #include "pg_tde_event_capture.h"
 #include "pg_tde_guc.h"
@@ -88,7 +88,7 @@ tde_shmem_startup(void)
 
 	TDEXLogSmgrInit();
 	pg_tde_migrate_internal_keys();
-	TDEXLogSmgrInitWrite(EncryptXLog, KeyLength);
+	TDEXLogSmgrInitWrite(EncryptXLog, Cipher);
 
 	LWLockRelease(AddinShmemInitLock);
 }
@@ -111,7 +111,7 @@ _PG_init(void)
 	check_percona_api_version();
 
 	pg_tde_init_data_dir();
-	AesInit();
+	tde_crypto_init();
 	TdeGucInit();
 	TdeEventCaptureInit();
 	RegisterTdeRmgr();

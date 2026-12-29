@@ -14,7 +14,6 @@ bool		AllowInheritGlobalProviders = true;
 bool		EncryptXLog = false;
 bool		EnforceEncryption = false;
 int			Cipher = CIPHER_AES_128;
-int			KeyLength = KEY_DATA_SIZE_128;
 
 /* Custom GUC variable */
 static const struct config_enum_entry cipher_options[] = {
@@ -22,12 +21,6 @@ static const struct config_enum_entry cipher_options[] = {
 	{"aes_256", CIPHER_AES_256, false},
 	{NULL, 0, false}
 };
-
-static void
-assign_keys_size(int newval, void *extra)
-{
-	KeyLength = pg_tde_cipher_key_length(newval);
-}
 
 void
 TdeGucInit(void)
@@ -77,8 +70,7 @@ TdeGucInit(void)
 							 PGC_SUSET, /* context */
 							 0, /* flags */
 							 NULL,	/* check_hook */
-							 assign_keys_size,	/* assign_hook */
+							 NULL,	/* assign_hook */
 							 NULL	/* show_hook */
 		);
-
 }
