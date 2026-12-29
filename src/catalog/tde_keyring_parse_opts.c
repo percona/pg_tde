@@ -1,7 +1,7 @@
 /*
  * Parser routines for the keyring JSON options
  *
- * We expect one-dimentional JSON object with scalar fields
+ * We expect a shallow JSON object with scalar fields.
  */
 
 #include "postgres.h"
@@ -19,6 +19,7 @@
 /*
  * JSON parser state
  */
+
 typedef enum JsonKeyringSemState
 {
 	JK_EXPECT_TOP_LEVEL_OBJECT,
@@ -27,7 +28,6 @@ typedef enum JsonKeyringSemState
 
 typedef enum JsonKeyringField
 {
-	/* Settings specific for the individual key provider types. */
 	JK_FILE_PATH,
 
 	JK_VAULT_TOKEN_PATH,
@@ -43,12 +43,11 @@ typedef enum JsonKeyringField
 	JK_KMIP_KEY_PATH,
 } JsonKeyringField;
 
+/*
+ * These values should match the pg_tde_add_database_key_provider_* SQL
+ * interfaces.
+ */
 static const char *JK_FIELD_NAMES[] = {
-	/*
-	 * These values should match pg_tde_add_database_key_provider_vault_v2,
-	 * pg_tde_add_database_key_provider_file and
-	 * pg_tde_add_database_key_provider_kmip SQL interfaces
-	 */
 	[JK_FILE_PATH] = "path",
 
 	[JK_VAULT_TOKEN_PATH] = "tokenPath",
@@ -67,12 +66,9 @@ static const char *JK_FIELD_NAMES[] = {
 typedef struct JsonKeyringState
 {
 	ProviderType provider_type;
-
-	/* Caller's options to be set from JSON values. */
-	GenericKeyring *provider_opts;
+	GenericKeyring *provider_opts;	/* Parser result */
 
 	JsonKeyringField current_field;
-
 	JsonKeyringSemState state;
 } JsonKeyringState;
 
@@ -84,8 +80,9 @@ static JsonParseErrorType json_kring_object_start(void *state);
 static void json_kring_assign_scalar(JsonKeyringState *parse, JsonKeyringField field, char *value);
 
 /*
- * Parses json input for the given provider type and sets the provided options.
- * out_opts should be a palloc'd keyring object matching the provider_type.
+ * Parses JSON input for the given provider type and sets the provided options
+ *
+ * out_opts should be a keyring object matching the provider_type.
  */
 void
 ParseKeyringJSONOptions(ProviderType provider_type, GenericKeyring *out_opts, char *in_buf, int buf_len)
@@ -157,7 +154,7 @@ json_kring_array_start(void *state)
 }
 
 /*
- * Invoked at the start of each object in the JSON document.
+ * Invoked at the start of each object in the JSON document
  */
 static JsonParseErrorType
 json_kring_object_start(void *state)
@@ -180,7 +177,7 @@ json_kring_object_start(void *state)
 }
 
 /*
- * Invoked at the start of each object field in the JSON document.
+ * Invoked at the start of each object field in the JSON document
  *
  * Based on the given field name and the semantic state we set the state so
  * that when we get the value, we know what is it and where to assign it.
@@ -254,10 +251,10 @@ json_kring_object_field_start(void *state, char *fname, bool isnull)
 }
 
 /*
- * Invoked at the start of each scalar in the JSON document.
+ * Invoked at the start of each scalar in the JSON document
  *
  * We have only the string value of the field. And rely on the state set by
- * `json_kring_object_field_start` for defining what the field is.
+ * json_kring_object_field_start() for defining what the field is.
  */
 static JsonParseErrorType
 json_kring_scalar(void *state, char *token, JsonTokenType tokentype)
