@@ -1,6 +1,6 @@
 #include "postgres.h"
 
-#include "access/pg_tde_xlog_keys.h"
+#include "access/pg_tde_xlog_smgr.h"
 #include "catalog/tde_principal_key.h"
 #include "common/pg_tde_utils.h"
 #include "pg_tde.h"

@@ -19,6 +19,7 @@ extern void TDEXLogCryptBuffer(const void *buf, void *out_buf, size_t count, off
 							   TimeLineID tli, XLogSegNo segno, int segSize);
 
 extern bool tde_ensure_xlog_key_location(WalLocation loc);
+extern void pg_tde_free_wal_key_cache(void);
 
 /*
  * Just a helper for the code clarity. See a TODO comment for
