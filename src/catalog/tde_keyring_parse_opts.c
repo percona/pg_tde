@@ -117,12 +117,9 @@ ParseKeyringJSONOptions(ProviderType provider_type, GenericKeyring *out_opts, ch
 		JsonParseErrorType jerr = pg_parse_json(jlex, &sem);
 
 		if (jerr != JSON_SUCCESS)
-		{
 			ereport(ERROR,
 					errmsg("parsing of keyring options failed: %s",
 						   json_errdetail(jerr, jlex)));
-		}
-
 	}
 #endif
 
@@ -269,11 +266,9 @@ json_kring_scalar(void *state, char *token, JsonTokenType tokentype)
 	char	   *value;
 
 	if (parse->state == JK_EXPECT_TOP_LEVEL_OBJECT)
-	{
 		ereport(ERROR,
 				errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 				errmsg("key provider options must be an object"));
-	}
 
 	switch (tokentype)
 	{
