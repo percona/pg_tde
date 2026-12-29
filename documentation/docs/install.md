@@ -29,7 +29,7 @@ You can select from multiple easy-to-follow installation options to install `pg_
 
 === ":simple-docker: Docker"
 
-    `pg_tde` is a part of the Percona Distribution for PostgreSQL Docker image. Use this image to enjoy full encryption capabilities. Check below to get access to a detailed step-by-step guide. 
+    `pg_tde` is a part of the Percona Distribution for PostgreSQL Docker image. Use this image to enjoy full encryption capabilities. Check below to get access to a detailed step-by-step guide.
 
     [Run in Docker :octicons-link-external-16:](https://docs.percona.com/postgresql/17/docker.html#enable-encryption){.md-button}
 
@@ -39,7 +39,7 @@ You can select from multiple easy-to-follow installation options to install `pg_
 
 === ":octicons-download-16: Tar download (not recommended)"
 
-    `pg_tde` is included in the Percona Distribution for PostgreSQL tarball. Select the below link to access the step-by-step guide. 
+    `pg_tde` is included in the Percona Distribution for PostgreSQL tarball. Select the below link to access the step-by-step guide.
 
     [Install from tarballs :material-arrow-right:](https://docs.percona.com/postgresql/18/tarball.html){.md-button}
 

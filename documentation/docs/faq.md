@@ -172,7 +172,7 @@ To control user access to the databases, you can use role-based access control (
 
 Since the encryption happens on the database level, it makes no difference for your tools and applications. They work with the data in the same way.
 
-To restore from an encrypted backup, you must have the same principal encryption key, which was used to encrypt files in your backup.  
+To restore from an encrypted backup, you must have the same principal encryption key, which was used to encrypt files in your backup.
 
 ## I'm using OpenSSL in FIPS mode and need to use pg_tde. Does pg_tde comply with FIPS requirements? Can I use my own FIPS-mode OpenSSL library with pg_tde?
 

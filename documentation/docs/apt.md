@@ -49,7 +49,7 @@ This page explains how to install `pg_tde` for [Percona Distribution for Postgre
     sudo apt-get update
     ```
 
-## Install pg_tde {.power-number}  
+## Install pg_tde {.power-number}
 
 After all [preconditions](#preconditions) are met, install the `pg_tde` package:
 

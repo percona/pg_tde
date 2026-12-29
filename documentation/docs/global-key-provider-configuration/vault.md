@@ -78,7 +78,7 @@ This creates a `tde/` mount for storing encrypted keys.
 
     This is equivalent to configuring a namespace separately and works with both:
 
-    * Vault OSS  
+    * Vault OSS
     * Vault Enterprise (with namespaces)
 
 ### 3. Create a Vault policy for pg_tde

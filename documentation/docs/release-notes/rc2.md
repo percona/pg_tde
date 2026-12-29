@@ -26,7 +26,7 @@ This release provides the following features and improvements:
 
 * **Fixed external tablespace data loss with encrypted partitions**
 
-    An issue was fixed where data could be lost when the encrypted partitioned tables were moved to external tablespaces.  
+    An issue was fixed where data could be lost when the encrypted partitioned tables were moved to external tablespaces.
 
 * **New visibility and verification functions for default principal keys**
 

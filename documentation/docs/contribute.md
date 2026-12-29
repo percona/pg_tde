@@ -27,25 +27,25 @@ Please make sure to read and agree to our [Code of Conduct](https://github.com/p
 
 ## Submitting a pull request
 
-All bug reports, enhancements and feature requests are tracked in [Jira](https://perconadev.atlassian.net/jira/software/c/projects/PG/issues). Though not mandatory, we encourage you to first check for a bug report among the issues and in the PR list: perhaps the bug has already been addressed. 
+All bug reports, enhancements and feature requests are tracked in [Jira](https://perconadev.atlassian.net/jira/software/c/projects/PG/issues). Though not mandatory, we encourage you to first check for a bug report among the issues and in the PR list: perhaps the bug has already been addressed.
 
 For feature requests and enhancements, we do ask you to create a GitHub issue, describe your idea and discuss the design with us. This way we align your ideas with our vision for the product development.
 
 If the bug hasn't been reported / addressed, or we've agreed on the enhancement implementation with you, do the following:
 
 1. [Fork](https://docs.github.com/en/github/getting-started-with-github/fork-a-repo) this repository
-2. Clone this repository on your machine. 
+2. Clone this repository on your machine.
 3. Create a separate branch for your changes. If you work on a Jira issue, please follow this pattern for a branch name: `<PG-123>-name`. This makes it easier to track your contribution.
 4. Make your changes. Please follow the following guidelines to improve code readability according to the order listed:
 
     - [PostgreSQL coding conventions](https://www.postgresql.org/docs/current/source.html)
-    - [C style and Coding rules](https://github.com/MaJerle/c-code-style) 
+    - [C style and Coding rules](https://github.com/MaJerle/c-code-style)
 
 6. Write the documentation for your changes. See the [Write the docs](#write-the-docs) cheat sheet for details.
-7. [Build the code](https://github.com/percona/pg_tde/blob/main/CONTRIBUTING.md#build-pg_tde) and [test your changes locally](#run-local-tests). 
+7. [Build the code](https://github.com/percona/pg_tde/blob/main/CONTRIBUTING.md#build-pg_tde) and [test your changes locally](#run-local-tests).
 8. Commit the changes. The [commit message guidelines](https://gist.github.com/robertpainsi/b632364184e70900af4ab688decf6f53) will help you with writing great commit messages
 9. Open a pull request to Percona.
-10. Our team will review your code and documentation. If everything is correct, will merge it. 
+10. Our team will review your code and documentation. If everything is correct, will merge it.
 Otherwise, we will contact you for additional information or with the request to make changes.
 
 ### Run local tests
@@ -63,9 +63,9 @@ You can run tests on your local machine with whatever operating system you have.
 ## Contribute to documentation
 
 `pg_tde` documentation is written in Markdown language, so you can [write the docs for your code changes](#write-the-docs) or
-[edit the existing documentation online via GitHub](#edit-documentation-online-via-github). If you wish to have more control over the doc process, jump to how to [edit documentation locally](#edit-documentation-locally). 
+[edit the existing documentation online via GitHub](#edit-documentation-online-via-github). If you wish to have more control over the doc process, jump to how to [edit documentation locally](#edit-documentation-locally).
 
-Before you start, learn what [Markdown] is and how to write it. For your convenience, there's also a [Markdown cheat sheet] to help you with the syntax. 
+Before you start, learn what [Markdown] is and how to write it. For your convenience, there's also a [Markdown cheat sheet] to help you with the syntax.
 
 The doc files are in the `documentation/docs` directory.
 
@@ -88,7 +88,7 @@ When you write code, make sure to write documentation that explains it for users
 ### Edit documentation online via GitHub
 
 1. Click the **Edit this page** icon next to the page title. The source `.md` file of the page opens in GitHub editor in your browser. If you haven’t worked with the repository before, GitHub creates a [fork](https://docs.github.com/en/github/getting-started-with-github/fork-a-repo) of it for you.
-2. Edit the page. You can check your changes on the **Preview** tab. 
+2. Edit the page. You can check your changes on the **Preview** tab.
 3. Commit your changes.
     * In the _Commit changes_ section, describe your changes.
     * Select the **Create a new branch for this commit** and start a pull request option
@@ -202,7 +202,7 @@ To build a PDF version of the documentation, do the following:
 
     ```sh
     ENABLE_PDF_EXPORT=1 mkdocs build -f mkdocs-pdf.yml
-    ``` 
+    ```
 
     The PDF document is in the ``site/pdf`` folder.
 

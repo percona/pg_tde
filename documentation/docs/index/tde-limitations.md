@@ -130,7 +130,7 @@ The following is a Percona-tested example configuration.
       nosync: false
     ```
 
-!!! warning  
+!!! warning
     The above example is Percona-tested, but Patroni versions differ, especially with discovery backends such as `etcd`. Ensure you adjust the configuration to match your environment, version, and security requirements.
 
 ## Next steps

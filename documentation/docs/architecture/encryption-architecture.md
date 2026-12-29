@@ -1,7 +1,7 @@
 # Encryption architecture
 
 This section explains how `pg_tde` implements encryption inside PostgreSQL. It covers the key hierarchy, supported encryption algorithms, encryption workflow, and the core changes that make it possible to encrypt tables, WAL, and other database files.
-  
+
 Together, these components form the foundation of data-at-rest encryption in `pg_tde`.
 
 ## Two-key hierarchy

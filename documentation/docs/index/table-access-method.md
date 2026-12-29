@@ -55,7 +55,7 @@ Here is how you can set the new default table access method:
     === "via the `ALTER SYSTEM` command"
 
         Use `ALTER SYSTEM`, it requires superuser or `ALTER SYSTEM` privileges.
-        
+
         ```sql
         ALTER SYSTEM SET default_table_access_method = tde_heap;
         ```
@@ -63,20 +63,20 @@ Here is how you can set the new default table access method:
     === "via the configuration file"
 
         Edit the `postgresql.conf` configuration file and add the value for the `default_table_access_method` parameter.
-        
+
         ```ini
         default_table_access_method = 'tde_heap'
-        ```  
+        ```
 
     === "via the `SET` command"
 
-        You can use the SET command to change the default table access method temporarily, for the current session. 
-        
+        You can use the SET command to change the default table access method temporarily, for the current session.
+
         Unlike modifying the `postgresql.conf` file or using the `ALTER SYSTEM` command, the changes you make via the `SET` command don't persist after the session ends.
 
         You also don't need to have the superuser privileges to run the `SET` command.
 
-        You can run the SET command anytime during the session. 
+        You can run the SET command anytime during the session.
 
         ```sql
         SET default_table_access_method = tde_heap;
