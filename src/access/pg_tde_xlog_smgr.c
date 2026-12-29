@@ -174,6 +174,7 @@ TDEXLogSmgrShmemInit(void)
 	{
 		memset(EncryptionState, 0, sizeof(EncryptionStateData));
 
+		pg_atomic_init_u32(&EncryptionState->enc_key_tli, 0);
 		pg_atomic_init_u64(&EncryptionState->enc_key_lsn, 0);
 
 		elog(DEBUG1, "pg_tde: initialized encryption buffer %lu bytes", TDEXLogSmgrShmemSize());
