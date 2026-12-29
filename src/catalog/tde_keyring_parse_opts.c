@@ -27,8 +27,6 @@ typedef enum JsonKeyringSemState
 
 typedef enum JsonKeyringField
 {
-	JK_FIELD_UNKNOWN,
-
 	/* Settings specific for the individual key provider types. */
 	JK_FILE_PATH,
 
@@ -49,8 +47,6 @@ typedef enum JsonKeyringField
 } JsonKeyringField;
 
 static const char *JK_FIELD_NAMES[JK_FIELDS_TOTAL] = {
-	[JK_FIELD_UNKNOWN] = "unknownField",
-
 	/*
 	 * These values should match pg_tde_add_database_key_provider_vault_v2,
 	 * pg_tde_add_database_key_provider_file and
@@ -211,12 +207,9 @@ json_kring_object_field_start(void *state, char *fname, bool isnull)
 					if (strcmp(fname, JK_FIELD_NAMES[JK_FILE_PATH]) == 0)
 						parse->current_field = JK_FILE_PATH;
 					else
-					{
-						parse->current_field = JK_FIELD_UNKNOWN;
 						ereport(ERROR,
 								errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 								errmsg("unexpected field \"%s\" for file provider", fname));
-					}
 					break;
 
 				case VAULT_V2_KEY_PROVIDER:
@@ -231,12 +224,9 @@ json_kring_object_field_start(void *state, char *fname, bool isnull)
 					else if (strcmp(fname, JK_FIELD_NAMES[JK_VAULT_NAMESPACE]) == 0)
 						parse->current_field = JK_VAULT_NAMESPACE;
 					else
-					{
-						parse->current_field = JK_FIELD_UNKNOWN;
 						ereport(ERROR,
 								errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 								errmsg("unexpected field \"%s\" for vault-v2 provider", fname));
-					}
 					break;
 
 				case KMIP_KEY_PROVIDER:
@@ -251,12 +241,9 @@ json_kring_object_field_start(void *state, char *fname, bool isnull)
 					else if (strcmp(fname, JK_FIELD_NAMES[JK_KMIP_KEY_PATH]) == 0)
 						parse->current_field = JK_KMIP_KEY_PATH;
 					else
-					{
-						parse->current_field = JK_FIELD_UNKNOWN;
 						ereport(ERROR,
 								errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 								errmsg("unexpected field \"%s\" for vault-v2 provider", fname));
-					}
 					break;
 
 				case UNKNOWN_KEY_PROVIDER:
