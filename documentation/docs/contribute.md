@@ -55,7 +55,7 @@ When you work, you should periodically run tests to check that your changes donâ
 To run the tests, use the following command:
 
 ```sh
-meson install -C build && meson test -C build --print-errorlogs --timeout-multiplier=0
+meson install -C build && meson test -C build --print-errorlogs
 ```
 
 You can run tests on your local machine with whatever operating system you have. After you submit the pull request, we will check your patch on multiple operating systems.

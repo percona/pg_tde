@@ -415,6 +415,7 @@ foreach test : tap_tests
     testwrap,
     protocol: 'tap',
     env: env,
+    timeout: 120,
     args: [
       fs.stem(fs.name(test)),
       meson.project_source_root(),

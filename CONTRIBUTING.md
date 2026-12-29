@@ -95,7 +95,7 @@ You can find the tests in the `sql` and `t` directories.
 3. Run the tests using the following command:
 
     ```sh
-    meson install && meson test --print-errorlogs --timeout-multiplier=0
+    meson install && meson test --print-errorlogs
     ```
 
 #### Run automatically
