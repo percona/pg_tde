@@ -1,6 +1,7 @@
 use strict;
 use warnings FATAL => 'all';
 use PostgreSQL::Test::Cluster;
+use PostgreSQL::Test::RecursiveCopy;
 use PostgreSQL::Test::Utils;
 use Test::More;
 
@@ -226,5 +227,100 @@ $result = $replica_plain->safe_psql('postgres',
 is($result, "foobar_plain\nfoobar_enc", 'b');
 
 $replica_plain->stop;
+
+# Test that archiving a partially received WAL segment on a promoted standby
+# produces identical plaintext to the primary (no garbage in unreceived tail).
+
+my $promo_archive_dir = PostgreSQL::Test::Utils::tempdir;
+$primary->append_conf('postgresql.conf',
+	"archive_command = 'pg_tde_archive_decrypt %f %p \"cp %%p $promo_archive_dir/%%f\"'"
+);
+$primary->start;
+
+my $stream_backup_dir = $primary->backup_dir . '/stream_enc';
+mkdir $stream_backup_dir or die "mkdir($stream_backup_dir) failed: $!";
+PostgreSQL::Test::RecursiveCopy::copypath($primary->data_dir . '/pg_tde',
+	$stream_backup_dir . '/pg_tde');
+
+command_ok(
+	[
+		'pg_tde_basebackup', '-D', $stream_backup_dir, '-h',
+		$primary->host, '-p', $primary->port, '--no-sync',
+		'-E', '-X', 'stream'
+	],
+	'pg_tde_basebackup with encrypted streaming WAL');
+
+opendir(my $dh, "$stream_backup_dir/pg_wal")
+  or die "opendir($stream_backup_dir/pg_wal) failed: $!";
+my ($backup_seg) = sort grep { /^[0-9A-F]{24}$/ } readdir($dh);
+closedir($dh);
+ok(defined $backup_seg, "found streamed backup WAL segment $backup_seg");
+
+$primary->poll_query_until('postgres',
+	"SELECT last_archived_wal >= '$backup_seg' FROM pg_stat_archiver")
+  or die "Timed out waiting for primary to archive $backup_seg";
+
+my $standby_promo = PostgreSQL::Test::Cluster->new('standby_promo');
+$standby_promo->init_from_backup(
+	$primary, 'stream_enc',
+	has_streaming => 1,
+	standby => 1);
+$standby_promo->append_conf('postgresql.conf', "archive_mode = on");
+$standby_promo->append_conf('postgresql.conf',
+	"archive_command = 'pg_tde_archive_decrypt %f %p \"if test -f $promo_archive_dir/%%f; then cmp -s %%p $promo_archive_dir/%%f && touch $promo_archive_dir/%%f.verified; else cp %%p $promo_archive_dir/%%f; fi\"'"
+);
+$standby_promo->start;
+
+$primary->safe_psql('postgres',
+	"INSERT INTO t2 VALUES ('before_mid_seg_promote')");
+$primary->wait_for_catchup($standby_promo);
+
+my $partial_seg = $primary->safe_psql('postgres',
+	"SELECT pg_walfile_name(pg_current_wal_lsn())");
+
+# Stop primary with immediate mode so it does not write a shutdown checkpoint
+# or archive $partial_seg, leaving $standby_promo mid-segment with unencrypted
+# trailing zeros on disk.
+$primary->stop('immediate');
+
+$standby_promo->promote;
+
+# Trigger checkpoints and WAL switches so the promoted standby archives both
+# $backup_seg (already archived by primary, verified with cmp -s) and
+# $partial_seg.partial.
+$standby_promo->safe_psql('postgres', 'CHECKPOINT');
+$standby_promo->safe_psql('postgres', 'SELECT pg_switch_wal()');
+$standby_promo->safe_psql('postgres', 'CHECKPOINT');
+
+my $archived_ok = 0;
+for (1 .. 100)
+{
+	if (   -f "$promo_archive_dir/$backup_seg.verified"
+		&& -f "$promo_archive_dir/$partial_seg.partial")
+	{
+		$archived_ok = 1;
+		last;
+	}
+	select(undef, undef, undef, 0.1);
+}
+ok($archived_ok,
+	'promoted standby archived partially received XLOG_SWITCH and .partial segments matching primary checksum'
+);
+
+is( $standby_promo->safe_psql(
+		'postgres', 'SELECT failed_count FROM pg_stat_archiver'),
+	'0',
+	'promoted standby had zero archive failures');
+
+open(my $pfh, '<:raw', "$promo_archive_dir/$partial_seg.partial")
+  or die "open($promo_archive_dir/$partial_seg.partial) failed: $!";
+seek($pfh, -4096, 2) or die "seek failed: $!";
+read($pfh, my $partial_tail, 4096) == 4096 or die "read failed: $!";
+close($pfh);
+is( $partial_tail,
+	"\0" x 4096,
+	'unreceived tail of decrypted .partial segment is zero-filled');
+
+$standby_promo->stop;
 
 done_testing();
