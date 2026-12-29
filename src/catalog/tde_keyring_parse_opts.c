@@ -1,7 +1,7 @@
 /*
  * Parser routines for the keyring JSON options
  *
- * We expect one-dimentional JSON object with scalar fields
+ * We expect a shallow JSON object with scalar fields.
  */
 
 #include "postgres.h"
@@ -19,6 +19,7 @@
 /*
  * JSON parser state
  */
+
 typedef enum JsonKeyringSemState
 {
 	JK_EXPECT_TOP_LEVEL_OBJECT,
@@ -27,9 +28,6 @@ typedef enum JsonKeyringSemState
 
 typedef enum JsonKeyringField
 {
-	JK_FIELD_UNKNOWN,
-
-	/* Settings specific for the individual key provider types. */
 	JK_FILE_PATH,
 
 	JK_VAULT_TOKEN_PATH,
@@ -43,19 +41,13 @@ typedef enum JsonKeyringField
 	JK_KMIP_CA_PATH,
 	JK_KMIP_CERT_PATH,
 	JK_KMIP_KEY_PATH,
-
-	/* must be the last */
-	JK_FIELDS_TOTAL
 } JsonKeyringField;
 
-static const char *JK_FIELD_NAMES[JK_FIELDS_TOTAL] = {
-	[JK_FIELD_UNKNOWN] = "unknownField",
-
-	/*
-	 * These values should match pg_tde_add_database_key_provider_vault_v2,
-	 * pg_tde_add_database_key_provider_file and
-	 * pg_tde_add_database_key_provider_kmip SQL interfaces
-	 */
+/*
+ * These values should match the pg_tde_add_database_key_provider_* SQL
+ * interfaces.
+ */
+static const char *JK_FIELD_NAMES[] = {
 	[JK_FILE_PATH] = "path",
 
 	[JK_VAULT_TOKEN_PATH] = "tokenPath",
@@ -74,12 +66,9 @@ static const char *JK_FIELD_NAMES[JK_FIELDS_TOTAL] = {
 typedef struct JsonKeyringState
 {
 	ProviderType provider_type;
-
-	/* Caller's options to be set from JSON values. */
-	GenericKeyring *provider_opts;
+	GenericKeyring *provider_opts;	/* Parser result */
 
 	JsonKeyringField current_field;
-
 	JsonKeyringSemState state;
 } JsonKeyringState;
 
@@ -91,40 +80,32 @@ static JsonParseErrorType json_kring_object_start(void *state);
 static void json_kring_assign_scalar(JsonKeyringState *parse, JsonKeyringField field, char *value);
 
 /*
- * Parses json input for the given provider type and sets the provided options.
- * out_opts should be a palloc'd keyring object matching the provider_type.
+ * Parses JSON input for the given provider type and sets the provided options
+ *
+ * out_opts should be a keyring object matching the provider_type.
  */
 void
 ParseKeyringJSONOptions(ProviderType provider_type, GenericKeyring *out_opts, char *in_buf, int buf_len)
 {
+	JsonKeyringState parse = {
+		.provider_type = provider_type,
+		.provider_opts = out_opts,
+		.state = JK_EXPECT_TOP_LEVEL_OBJECT,
+	};
+	JsonSemAction sem = {
+		.semstate = &parse,
+		.object_start = json_kring_object_start,
+		.array_start = json_kring_array_start,
+		.object_field_start = json_kring_object_field_start,
+		.scalar = json_kring_scalar,
+	};
 	JsonLexContext *jlex;
-	JsonKeyringState parse = {0};
-	JsonSemAction sem;
 
-	/* Set up parsing context and initial semantic state */
-	parse.provider_type = provider_type;
-	parse.provider_opts = out_opts;
-	parse.state = JK_EXPECT_TOP_LEVEL_OBJECT;
 #if PG_VERSION_NUM >= 170000
 	jlex = makeJsonLexContextCstringLen(NULL, in_buf, buf_len, PG_UTF8, true);
 #else
 	jlex = makeJsonLexContextCstringLen(in_buf, buf_len, PG_UTF8, true);
 #endif
-
-	/*
-	 * Set up semantic actions. The function below will be called when the
-	 * parser reaches the appropriate state. See comments on the functions.
-	 */
-	sem.semstate = &parse;
-	sem.object_start = json_kring_object_start;
-	sem.object_end = NULL;
-	sem.array_start = json_kring_array_start;
-	sem.array_end = NULL;
-	sem.object_field_start = json_kring_object_field_start;
-	sem.object_field_end = NULL;
-	sem.array_element_start = NULL;
-	sem.array_element_end = NULL;
-	sem.scalar = json_kring_scalar;
 
 #ifndef FRONTEND
 	pg_parse_json_or_ereport(jlex, &sem);
@@ -133,12 +114,9 @@ ParseKeyringJSONOptions(ProviderType provider_type, GenericKeyring *out_opts, ch
 		JsonParseErrorType jerr = pg_parse_json(jlex, &sem);
 
 		if (jerr != JSON_SUCCESS)
-		{
 			ereport(ERROR,
 					errmsg("parsing of keyring options failed: %s",
 						   json_errdetail(jerr, jlex)));
-		}
-
 	}
 #endif
 
@@ -176,7 +154,7 @@ json_kring_array_start(void *state)
 }
 
 /*
- * Invoked at the start of each object in the JSON document.
+ * Invoked at the start of each object in the JSON document
  */
 static JsonParseErrorType
 json_kring_object_start(void *state)
@@ -189,7 +167,9 @@ json_kring_object_start(void *state)
 			parse->state = JK_EXPECT_FIELD;
 			break;
 		case JK_EXPECT_FIELD:
-			elog(ERROR, "key provider value cannot be an object");
+			ereport(ERROR,
+					errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+					errmsg("unexpected object in field \"%s\"", JK_FIELD_NAMES[parse->current_field]));
 			break;
 	}
 
@@ -197,7 +177,7 @@ json_kring_object_start(void *state)
 }
 
 /*
- * Invoked at the start of each object field in the JSON document.
+ * Invoked at the start of each object field in the JSON document
  *
  * Based on the given field name and the semantic state we set the state so
  * that when we get the value, we know what is it and where to assign it.
@@ -220,12 +200,9 @@ json_kring_object_field_start(void *state, char *fname, bool isnull)
 					if (strcmp(fname, JK_FIELD_NAMES[JK_FILE_PATH]) == 0)
 						parse->current_field = JK_FILE_PATH;
 					else
-					{
-						parse->current_field = JK_FIELD_UNKNOWN;
 						ereport(ERROR,
 								errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 								errmsg("unexpected field \"%s\" for file provider", fname));
-					}
 					break;
 
 				case VAULT_V2_KEY_PROVIDER:
@@ -240,12 +217,9 @@ json_kring_object_field_start(void *state, char *fname, bool isnull)
 					else if (strcmp(fname, JK_FIELD_NAMES[JK_VAULT_NAMESPACE]) == 0)
 						parse->current_field = JK_VAULT_NAMESPACE;
 					else
-					{
-						parse->current_field = JK_FIELD_UNKNOWN;
 						ereport(ERROR,
 								errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 								errmsg("unexpected field \"%s\" for vault-v2 provider", fname));
-					}
 					break;
 
 				case KMIP_KEY_PROVIDER:
@@ -260,16 +234,14 @@ json_kring_object_field_start(void *state, char *fname, bool isnull)
 					else if (strcmp(fname, JK_FIELD_NAMES[JK_KMIP_KEY_PATH]) == 0)
 						parse->current_field = JK_KMIP_KEY_PATH;
 					else
-					{
-						parse->current_field = JK_FIELD_UNKNOWN;
 						ereport(ERROR,
 								errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 								errmsg("unexpected field \"%s\" for vault-v2 provider", fname));
-					}
 					break;
 
 				case UNKNOWN_KEY_PROVIDER:
-					return JSON_INVALID_TOKEN;
+					Assert(false);
+					elog(ERROR, "invalid semantic state");
 			}
 			break;
 	}
@@ -279,10 +251,10 @@ json_kring_object_field_start(void *state, char *fname, bool isnull)
 }
 
 /*
- * Invoked at the start of each scalar in the JSON document.
+ * Invoked at the start of each scalar in the JSON document
  *
  * We have only the string value of the field. And rely on the state set by
- * `json_kring_object_field_start` for defining what the field is.
+ * json_kring_object_field_start() for defining what the field is.
  */
 static JsonParseErrorType
 json_kring_scalar(void *state, char *token, JsonTokenType tokentype)
@@ -291,11 +263,9 @@ json_kring_scalar(void *state, char *token, JsonTokenType tokentype)
 	char	   *value;
 
 	if (parse->state == JK_EXPECT_TOP_LEVEL_OBJECT)
-	{
 		ereport(ERROR,
 				errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 				errmsg("key provider options must be an object"));
-	}
 
 	switch (tokentype)
 	{
@@ -368,9 +338,5 @@ json_kring_assign_scalar(JsonKeyringState *parse, JsonKeyringField field, char *
 		case JK_KMIP_KEY_PATH:
 			kmip->kmip_key_path = value;
 			break;
-
-		default:
-			Assert(false);
-			elog(ERROR, "json keyring: unexpected scalar field %d", field);
 	}
 }

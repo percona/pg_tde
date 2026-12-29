@@ -10,7 +10,7 @@ SELECT  * FROM pg_tde_key_info();
 (1 row)
 
 SELECT pg_tde_add_database_key_provider('file', 'incorrect-file-provider',  '{"path": {"foo": "/tmp/pg_tde_test_keyring.per"}}');
-ERROR:  key provider value cannot be an object
+ERROR:  unexpected object in field "path"
 SELECT pg_tde_add_database_key_provider_file('file-provider','/tmp/pg_tde_test_keyring.per');
  pg_tde_add_database_key_provider_file 
 ---------------------------------------
@@ -62,7 +62,7 @@ SELECT * FROM pg_tde_list_all_database_key_providers();
 (2 rows)
 
 SELECT pg_tde_change_database_key_provider('file', 'file-provider', '{"path": {"foo": "/tmp/pg_tde_test_keyring.per"}}');
-ERROR:  key provider value cannot be an object
+ERROR:  unexpected object in field "path"
 SELECT * FROM pg_tde_list_all_database_key_providers();
  id |      name      | type |                  options                   
 ----+----------------+------+--------------------------------------------
@@ -192,7 +192,7 @@ SELECT pg_tde_add_database_key_provider('file', 'provider', 'null');
 ERROR:  key provider options must be an object
 -- Creating key providers fails if vaules are not scalar
 SELECT pg_tde_add_database_key_provider('file', 'provider', '{"path": {}}');
-ERROR:  key provider value cannot be an object
+ERROR:  unexpected object in field "path"
 SELECT pg_tde_add_database_key_provider('file', 'provider', '{"path": ["array"]}');
 ERROR:  unexpected array in field "path"
 SELECT pg_tde_add_database_key_provider('file', 'provider', '{"path": true}');
@@ -226,7 +226,7 @@ SELECT pg_tde_change_database_key_provider('file', 'file-provider', 'null');
 ERROR:  key provider options must be an object
 -- Modifying key providers fails if vaules are not scalar
 SELECT pg_tde_change_database_key_provider('file', 'file-provider', '{"path": {}}');
-ERROR:  key provider value cannot be an object
+ERROR:  unexpected object in field "path"
 SELECT pg_tde_change_database_key_provider('file', 'file-provider', '{"path": ["array"]}');
 ERROR:  unexpected array in field "path"
 SELECT pg_tde_change_database_key_provider('file', 'file-provider', '{"path": true}');
