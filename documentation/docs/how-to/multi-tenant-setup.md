@@ -59,7 +59,7 @@ You must do these steps for every database where you have created the extension.
 
     === "With KMIP server"
 
-        The KMIP server setup is out of scope of this document. 
+        The KMIP server setup is out of scope of this document.
 
         Make sure you have obtained the root certificate for the KMIP server and the keypair for the client. The client key needs permissions to create / read keys on the server. Find the [configuration guidelines for the HashiCorp Vault Enterprise KMIP Secrets Engine :octicons-link-external-16:](https://developer.hashicorp.com/vault/tutorials/enterprise/kmip-engine).
 
@@ -68,10 +68,10 @@ You must do these steps for every database where you have created the extension.
         ```sql
         SELECT pg_tde_add_database_key_provider_kmip(
           'provider-name',
-          'kmip-addr', 
-          `port`, 
-          '/path_to/client_cert.pem', 
-          '/path_to/client_key.pem', 
+          'kmip-addr',
+          `port`,
+          '/path_to/client_cert.pem',
+          '/path_to/client_key.pem',
           '/path_to/server_certificate.pem'
         );
         ```
@@ -89,11 +89,11 @@ You must do these steps for every database where you have created the extension.
 
         ```sql
         SELECT pg_tde_add_database_key_provider_kmip(
-            'kmip', 
-            '127.0.0.1', 
-            5696, 
-            '/tmp/client_cert_jane_doe.pem', 
-            '/tmp/client_key_jane_doe.pem', 
+            'kmip',
+            '127.0.0.1',
+            5696,
+            '/tmp/client_cert_jane_doe.pem',
+            '/tmp/client_key_jane_doe.pem',
             '/tmp/server_certificate.pem'
         );
         ```
@@ -104,10 +104,10 @@ You must do these steps for every database where you have created the extension.
 
         ```sql
         SELECT pg_tde_add_database_key_provider_vault_v2(
-            'provider-name', 
-            'url', 
-            'mount', 
-            'secret_token_path', 
+            'provider-name',
+            'url',
+            'mount',
+            'secret_token_path',
             'ca_path'
         );
         ```
@@ -126,7 +126,7 @@ You must do these steps for every database where you have created the extension.
             'my-vault',
             'http://vault.vault.svc.cluster.local:8200',
             'secret/data',
-            'hvs.zPuyktykA...example...ewUEnIRVaKoBzs2', 
+            'hvs.zPuyktykA...example...ewUEnIRVaKoBzs2',
             NULL
         );
         ```
@@ -137,7 +137,7 @@ You must do these steps for every database where you have created the extension.
 
         ```sql
         SELECT pg_tde_add_database_key_provider_file(
-            'provider-name', 
+            'provider-name',
             '/path/to/the/keyring/data.file'
         );
         ```
@@ -146,7 +146,7 @@ You must do these steps for every database where you have created the extension.
 
         ```sql
         SELECT pg_tde_add_database_key_provider_file(
-            'file-keyring', 
+            'file-keyring',
             '/tmp/pg_tde_test_local_keyring.per'
         );
         ```
@@ -155,7 +155,7 @@ You must do these steps for every database where you have created the extension.
 
     ```sql
     SELECT pg_tde_create_key_using_database_key_provider(
-        'name-of-the-key', 
+        'name-of-the-key',
         'provider-name'
     );
     ```
@@ -169,7 +169,7 @@ You must do these steps for every database where you have created the extension.
 
     ```sql
     SELECT pg_tde_create_key_using_database_key_provider(
-        'test-db-master-key', 
+        'test-db-master-key',
         'file-vault'
     );
     ```
@@ -181,7 +181,7 @@ You must do these steps for every database where you have created the extension.
 
     ```sql
     SELECT pg_tde_set_key_using_database_key_provider(
-        'name-of-the-key', 
+        'name-of-the-key',
         'provider-name'
     );
     ```

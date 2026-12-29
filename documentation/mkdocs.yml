@@ -159,10 +159,10 @@ extra:
 nav:
   - "Home": index.md
   - get-help.md
-  - "Features": features.md 
+  - "Features": features.md
   - "Overview":
     - "About Transparent Data Encryption": index/about-tde.md
-    - "About pg_tde": 
+    - "About pg_tde":
       - "Benefits of pg_tde": index/how-tde-helps.md
       - "How pg_tde works": index/how-does-tde-work.md
       - "Impact of pg_tde on database operations": index/what-tde-impacts.md
@@ -175,10 +175,10 @@ nav:
     - "1.1 Via apt": apt.md
     - "1.2 Via yum": yum.md
     - "2. Configure pg_tde": setup.md
-    - "2.1 Configure key management (KMS)": 
+    - "2.1 Configure key management (KMS)":
       - "Key management overview": global-key-provider-configuration/overview.md
       - "KMIP configuration": global-key-provider-configuration/kmip-server.md
-      - "Fortanix configuration": global-key-provider-configuration/kmip-fortanix.md  
+      - "Fortanix configuration": global-key-provider-configuration/kmip-fortanix.md
       - "Vault configuration": global-key-provider-configuration/vault.md
       - "Thales configuration": global-key-provider-configuration/kmip-thales.md
       - "Akeyless configuration": global-key-provider-configuration/kmip-akeyless.md
@@ -189,7 +189,7 @@ nav:
     - "4. Configure WAL encryption": wal-encryption.md
   - "Technical reference":
     - "Overview": advanced-topics/tech-reference.md
-    - "About pg_tde architecture": 
+    - "About pg_tde architecture":
       - "Architecture overview": architecture/overview.md
       - "Encryption architecture": architecture/encryption-architecture.md
       - "Key and provider management": architecture/key-provider-management.md
@@ -203,7 +203,7 @@ nav:
       - "pg_tde_change_key_provider": command-line-tools/pg-tde-change-key-provider.md
       - "pg_tde_archive_decrypt": command-line-tools/pg-tde-archive-decrypt.md
       - "pg_tde_restore_encrypt": command-line-tools/pg-tde-restore-encrypt.md
-      - "pg_tde_checksums": command-line-tools/pg-tde-checksums.md 
+      - "pg_tde_checksums": command-line-tools/pg-tde-checksums.md
       - "pg_tde_waldump": command-line-tools/pg-tde-waldump.md
       - "pg_tde_upgrade": command-line-tools/pg-tde-upgrade.md
     - "Uninstall pg_tde": how-to/uninstall.md

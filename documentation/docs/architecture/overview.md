@@ -29,7 +29,7 @@ The following sections break down the key architectural components of this desig
 
 The main components of `pg_tde` are:
 
-* **Core server changes** focus on making the server more extensible, allowing the main logic of `pg_tde` to remain separate, as an extension. Core changes also add encryption-awareness to some command line tools that have to work directly with encrypted tables or encrypted WAL files. 
+* **Core server changes** focus on making the server more extensible, allowing the main logic of `pg_tde` to remain separate, as an extension. Core changes also add encryption-awareness to some command line tools that have to work directly with encrypted tables or encrypted WAL files.
 
     You can find the source code [here :octicons-link-external-16:](https://github.com/percona/postgres/tree/{{tdebranch}}).
 

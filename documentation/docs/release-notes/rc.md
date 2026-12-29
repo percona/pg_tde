@@ -10,7 +10,7 @@ This release provides the following features and improvements:
 
 * **Improved performance with redesigned WAL encryption**.
 
-    The approach to WAL encryption has been redesigned. Now, `pg_tde` encrypts entire WAL files starting from the first WAL write after the server was started with the encryption turned on. The information about what is encrypted is stored in the internal key metadata. This change improves WAL encryption flow with native replication and increases performance for large scale databases. 
+    The approach to WAL encryption has been redesigned. Now, `pg_tde` encrypts entire WAL files starting from the first WAL write after the server was started with the encryption turned on. The information about what is encrypted is stored in the internal key metadata. This change improves WAL encryption flow with native replication and increases performance for large scale databases.
 
 * **Default encryption key for single-tenancy**.
 
@@ -47,7 +47,7 @@ This release provides the following features and improvements:
 
     Adjust the limits with caution since it affects other processes running in your system.
 
-* You can now delete global key providers even when their associated principal key is still in use. This known issue will be fixed in the next release. For now, avoid deleting global key providers. 
+* You can now delete global key providers even when their associated principal key is still in use. This known issue will be fixed in the next release. For now, avoid deleting global key providers.
 
 ## Changelog
 

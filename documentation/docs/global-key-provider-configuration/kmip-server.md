@@ -17,9 +17,9 @@ For testing purposes, you can use a Eviden KMS server, which enables easy certif
 ```sql
 SELECT pg_tde_add_global_key_provider_kmip(
     'provider-name',
-    'kmip-IP', 
+    'kmip-IP',
     `port`,
-    '/path_to/server_certificate.pem', 
+    '/path_to/server_certificate.pem',
     '/path_to/client_cert.pem',
     '/path_to/client_key.pem'
 );
@@ -38,9 +38,9 @@ The following example is for testing purposes only.
 
 ```sql
 SELECT pg_tde_add_global_key_provider_kmip(
-    'kmip','127.0.0.1', 
-    5696, 
-    '/tmp/server_certificate.pem', 
+    'kmip','127.0.0.1',
+    5696,
+    '/tmp/server_certificate.pem',
     '/tmp/client_cert_jane_doe.pem',
     '/tmp/client_key_jane_doe.pem'
 );

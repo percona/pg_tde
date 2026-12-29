@@ -6,9 +6,8 @@
 
 !!! important
 
-    This version of Percona Transparent Data Encryption extension **is 
-    not recommended for production environments yet**. We encourage you to test it and [give your feedback](https://forums.percona.com/c/postgresql/pg-tde-transparent-data-encryption-tde/82).
-  
+    This version of Percona Transparent Data Encryption extension **is not recommended for production environments yet**. We encourage you to test it and [give your feedback](https://forums.percona.com/c/postgresql/pg-tde-transparent-data-encryption-tde/82).
+
     This will help us improve the product and make it production-ready faster.
 
 ## Release Highlights
@@ -16,7 +15,7 @@
 With this release, `pg_tde` extension offers two database specific versions:
 
 *  PostgreSQL Community version provides only the `tde_heap_basic` access method using which you can introduce table encryption and WAL encryption for data in the encrypted tables. Index data remains unencrypted.
-* Version for Percona Server for PostgreSQL provides the `tde_heap`access method. using this method you can encrypt index data in encrypted tables thus increasing the safety of your sensitive data. For backward compatibility, the `tde_heap_basic` method is available in this version too. 
+* Version for Percona Server for PostgreSQL provides the `tde_heap`access method. using this method you can encrypt index data in encrypted tables thus increasing the safety of your sensitive data. For backward compatibility, the `tde_heap_basic` method is available in this version too.
 
 ## Changelog
 
