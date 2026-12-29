@@ -245,8 +245,8 @@ REVOKE ALL ON FUNCTION pg_tde_set_server_key_using_global_key_provider(text, tex
 
 CREATE FUNCTION pg_tde_set_default_key_using_global_key_provider(key_name text, provider_name text)
 RETURNS void
-AS 'MODULE_PATHNAME'
-LANGUAGE c;
+LANGUAGE c
+AS 'MODULE_PATHNAME';
 REVOKE ALL ON FUNCTION pg_tde_set_default_key_using_global_key_provider(text, text) FROM PUBLIC;
 
 CREATE FUNCTION pg_tde_verify_key()
@@ -280,28 +280,19 @@ AS 'MODULE_PATHNAME';
 REVOKE ALL ON FUNCTION pg_tde_delete_default_key() FROM PUBLIC;
 
 CREATE FUNCTION pg_tde_key_info()
-RETURNS TABLE ( key_name text,
-                provider_name text,
-                provider_id int,
-                key_creation_time timestamptz)
+RETURNS TABLE (key_name text, provider_name text, provider_id int, key_creation_time timestamptz)
 LANGUAGE c
 AS 'MODULE_PATHNAME';
 REVOKE ALL ON FUNCTION pg_tde_key_info() FROM PUBLIC;
 
 CREATE FUNCTION pg_tde_server_key_info()
-RETURNS TABLE ( key_name text,
-                provider_name text,
-                provider_id int,
-                key_creation_time timestamptz)
+RETURNS TABLE (key_name text, provider_name text, provider_id int, key_creation_time timestamptz)
 LANGUAGE c
 AS 'MODULE_PATHNAME';
 REVOKE ALL ON FUNCTION pg_tde_server_key_info() FROM PUBLIC;
 
 CREATE FUNCTION pg_tde_default_key_info()
-RETURNS TABLE ( key_name text,
-                provider_name text,
-                provider_id int,
-                key_creation_time timestamptz)
+RETURNS TABLE (key_name text, provider_name text, provider_id int, key_creation_time timestamptz)
 LANGUAGE c
 AS 'MODULE_PATHNAME';
 REVOKE ALL ON FUNCTION pg_tde_default_key_info() FROM PUBLIC;
@@ -318,7 +309,10 @@ LANGUAGE c
 AS 'MODULE_PATHNAME';
 REVOKE ALL ON FUNCTION pg_tde_delete_database_key_provider(text) FROM PUBLIC;
 
-CREATE FUNCTION pg_tde_version() RETURNS text LANGUAGE c AS 'MODULE_PATHNAME';
+CREATE FUNCTION pg_tde_version()
+RETURNS text
+LANGUAGE c
+AS 'MODULE_PATHNAME';
 
 -- Table access method
 CREATE FUNCTION pg_tdeam_handler(internal)
