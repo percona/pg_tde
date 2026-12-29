@@ -17,10 +17,10 @@ BEGIN ATOMIC
 END;
 
 CREATE FUNCTION pg_tde_add_database_key_provider_vault_v2(provider_name TEXT,
-                                                vault_url TEXT,
-                                                vault_mount_path TEXT,
-                                                vault_token_path TEXT,
-                                                vault_ca_path TEXT)
+                                                          vault_url TEXT,
+                                                          vault_mount_path TEXT,
+                                                          vault_token_path TEXT,
+                                                          vault_ca_path TEXT)
 RETURNS VOID
 LANGUAGE SQL
 BEGIN ATOMIC
@@ -32,11 +32,11 @@ BEGIN ATOMIC
 END;
 
 CREATE FUNCTION pg_tde_add_database_key_provider_kmip(provider_name TEXT,
-                                             kmip_host TEXT,
-                                             kmip_port INT,
-                                             kmip_cert_path TEXT,
-                                             kmip_key_path TEXT,
-                                             kmip_ca_path TEXT)
+                                                      kmip_host TEXT,
+                                                      kmip_port INT,
+                                                      kmip_cert_path TEXT,
+                                                      kmip_key_path TEXT,
+                                                      kmip_ca_path TEXT)
 RETURNS VOID
 LANGUAGE SQL
 BEGIN ATOMIC
@@ -48,21 +48,19 @@ BEGIN ATOMIC
                             'caPath' VALUE kmip_ca_path));
 END;
 
-CREATE FUNCTION pg_tde_list_all_database_key_providers
-    (OUT id INT,
-    OUT name TEXT,
-    OUT type TEXT,
-    OUT options JSON)
+CREATE FUNCTION pg_tde_list_all_database_key_providers(OUT id IMT,
+                                                       OUT name TEXT,
+                                                       OUT type TEXT,
+                                                       OUT options JSON)
 RETURNS SETOF RECORD
 LANGUAGE C
 AS 'MODULE_PATHNAME';
 REVOKE ALL ON FUNCTION pg_tde_list_all_database_key_providers() FROM PUBLIC;
 
-CREATE FUNCTION pg_tde_list_all_global_key_providers
-    (OUT id INT,
-    OUT name TEXT,
-    OUT type TEXT,
-    OUT options JSON)
+CREATE FUNCTION pg_tde_list_all_global_key_providers(OUT id INT,
+                                                     OUT name TEXT,
+                                                     OUT type TEXT,
+                                                     OUT options JSON)
 RETURNS SETOF RECORD
 LANGUAGE C
 AS 'MODULE_PATHNAME';
@@ -131,10 +129,10 @@ BEGIN ATOMIC
 END;
 
 CREATE FUNCTION pg_tde_change_database_key_provider_vault_v2(provider_name TEXT,
-                                                    vault_url TEXT,
-                                                    vault_mount_path TEXT,
-                                                    vault_token_path TEXT,
-                                                    vault_ca_path TEXT)
+                                                             vault_url TEXT,
+                                                             vault_mount_path TEXT,
+                                                             vault_token_path TEXT,
+                                                             vault_ca_path TEXT)
 RETURNS VOID
 LANGUAGE SQL
 BEGIN ATOMIC
@@ -146,11 +144,11 @@ BEGIN ATOMIC
 END;
 
 CREATE FUNCTION pg_tde_change_database_key_provider_kmip(provider_name TEXT,
-                                                kmip_host TEXT,
-                                                kmip_port INT,
-                                                kmip_cert_path TEXT,
-                                                kmip_key_path TEXT,
-                                                kmip_ca_path TEXT)
+                                                         kmip_host TEXT,
+                                                         kmip_port INT,
+                                                         kmip_cert_path TEXT,
+                                                         kmip_key_path TEXT,
+                                                         kmip_ca_path TEXT)
 RETURNS VOID
 LANGUAGE SQL
 BEGIN ATOMIC

@@ -2,11 +2,11 @@
 \echo Use "ALTER EXTENSION pg_tde UPDATE TO '2.1'" to load this file. \quit
 
 CREATE FUNCTION pg_tde_add_database_key_provider_vault_v2(provider_name TEXT,
-                                                vault_url TEXT,
-                                                vault_mount_path TEXT,
-                                                vault_token_path TEXT,
-                                                vault_ca_path TEXT,
-                                                vault_namespace TEXT)
+                                                          vault_url TEXT,
+                                                          vault_mount_path TEXT,
+                                                          vault_token_path TEXT,
+                                                          vault_ca_path TEXT,
+                                                          vault_namespace TEXT)
 RETURNS VOID
 LANGUAGE SQL
 BEGIN ATOMIC
@@ -36,11 +36,11 @@ BEGIN ATOMIC
 END;
 
 CREATE FUNCTION pg_tde_change_database_key_provider_vault_v2(provider_name TEXT,
-                                                    vault_url TEXT,
-                                                    vault_mount_path TEXT,
-                                                    vault_token_path TEXT,
-                                                    vault_ca_path TEXT,
-                                                    vault_namespace TEXT)
+                                                             vault_url TEXT,
+                                                             vault_mount_path TEXT,
+                                                             vault_token_path TEXT,
+                                                             vault_ca_path TEXT,
+                                                             vault_namespace TEXT)
 RETURNS VOID
 LANGUAGE SQL
 BEGIN ATOMIC
