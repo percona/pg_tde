@@ -173,7 +173,9 @@ json_kring_object_start(void *state)
 			parse->state = JK_EXPECT_FIELD;
 			break;
 		case JK_EXPECT_FIELD:
-			elog(ERROR, "key provider value cannot be an object");
+			ereport(ERROR,
+					errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+					errmsg("unexpected object in field \"%s\"", JK_FIELD_NAMES[parse->current_field]));
 			break;
 	}
 
