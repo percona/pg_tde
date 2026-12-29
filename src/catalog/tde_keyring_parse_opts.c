@@ -41,12 +41,9 @@ typedef enum JsonKeyringField
 	JK_KMIP_CA_PATH,
 	JK_KMIP_CERT_PATH,
 	JK_KMIP_KEY_PATH,
-
-	/* must be the last */
-	JK_FIELDS_TOTAL
 } JsonKeyringField;
 
-static const char *JK_FIELD_NAMES[JK_FIELDS_TOTAL] = {
+static const char *JK_FIELD_NAMES[] = {
 	/*
 	 * These values should match pg_tde_add_database_key_provider_vault_v2,
 	 * pg_tde_add_database_key_provider_file and
@@ -346,9 +343,5 @@ json_kring_assign_scalar(JsonKeyringState *parse, JsonKeyringField field, char *
 		case JK_KMIP_KEY_PATH:
 			kmip->kmip_key_path = value;
 			break;
-
-		default:
-			Assert(false);
-			elog(ERROR, "json keyring: unexpected scalar field %d", field);
 	}
 }
