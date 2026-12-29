@@ -244,7 +244,8 @@ json_kring_object_field_start(void *state, char *fname, bool isnull)
 					break;
 
 				case UNKNOWN_KEY_PROVIDER:
-					return JSON_INVALID_TOKEN;
+					Assert(false);
+					elog(ERROR, "invalid semantic state");
 			}
 			break;
 	}
