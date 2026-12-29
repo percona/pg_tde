@@ -2,6 +2,9 @@
 
 #include "access/xlog_internal.h"
 #include "access/xlog_smgr.h"
+#include "access/xlogreader.h"
+#include "access/xlogrecord.h"
+#include "catalog/pg_control.h"
 #include "common/logging.h"
 #include "common/percentrepl.h"
 
@@ -14,11 +17,196 @@
 
 #define TMPFS_DIRECTORY "/dev/shm"
 
+typedef struct ArchiveDecryptReadPrivate
+{
+	int			segfd;
+	TimeLineID	tli;
+	XLogSegNo	segno;
+	int			walsegsz;
+	const char *segpath;
+} ArchiveDecryptReadPrivate;
+
+static bool
+is_partial_segment(const char *filename)
+{
+	return strspn(filename, "0123456789ABCDEF") == XLOG_FNAME_LEN &&
+		strcmp(filename + XLOG_FNAME_LEN, ".partial") == 0;
+}
+
 static bool
 is_segment(const char *filename)
 {
 	return strspn(filename, "0123456789ABCDEF") == XLOG_FNAME_LEN &&
 		(filename[XLOG_FNAME_LEN] == '\0' || strcmp(filename + XLOG_FNAME_LEN, ".partial") == 0);
+}
+
+static int
+ArchiveDecryptPageRead(XLogReaderState *state, XLogRecPtr targetPagePtr,
+					   int reqLen, XLogRecPtr targetPtr, char *readBuff)
+{
+	ArchiveDecryptReadPrivate *private = state->private_data;
+	off_t		offset;
+	ssize_t		r;
+
+	if (!XLByteInSeg(targetPagePtr, private->segno, private->walsegsz))
+		return -1;
+
+	offset = XLogSegmentOffset(targetPagePtr, private->walsegsz);
+	r = xlog_smgr->seg_read(private->segfd, readBuff, XLOG_BLCKSZ, offset,
+							private->tli, private->segno, private->walsegsz);
+	if (r < 0)
+		pg_fatal("could not read file \"%s\": %m", private->segpath);
+	else if (r != XLOG_BLCKSZ)
+		pg_fatal("could not read file \"%s\": read %zd of %d",
+				 private->segpath, r, XLOG_BLCKSZ);
+
+	state->seg.ws_tli = private->tli;
+	return XLOG_BLCKSZ;
+}
+
+/*
+ * Find the byte offset within the segment where valid WAL data ends.
+ *
+ * On a standby, WAL segment files are pre-initialized with unencrypted zeros
+ * by XLogFileInit(), and only received bytes are encrypted and written by the
+ * WAL receiver (or pg_tde_basebackup).  If a standby is promoted before
+ * receiving the trailing zero padding after an XLOG_SWITCH record (or is
+ * promoted mid-segment, archiving a .partial file), the unreceived tail on
+ * disk contains unencrypted zeros rather than encrypted zeros.  Decrypting
+ * past the end of valid WAL records would turn those unencrypted zeros into
+ * random keystream bytes, causing archive checksum mismatches against the
+ * primary's archived segment.
+ */
+static off_t
+find_segment_valid_end(int segfd, const char *segpath, const char *segname,
+					   TimeLineID tli, XLogSegNo segno, int walsegsz)
+{
+	ArchiveDecryptReadPrivate private;
+	XLogReaderState *xlogreader;
+	XLogRecPtr	seg_start_lsn;
+	XLogRecPtr	seg_end_lsn;
+	XLogRecPtr	valid_end_lsn;
+	XLogRecPtr	tmpRecPtr;
+	bool		is_partial = is_partial_segment(segname);
+
+	private.segfd = segfd;
+	private.tli = tli;
+	private.segno = segno;
+	private.walsegsz = walsegsz;
+	private.segpath = segpath;
+
+	XLogSegNoOffsetToRecPtr(segno, 0, walsegsz, seg_start_lsn);
+	XLogSegNoOffsetToRecPtr(segno + 1, 0, walsegsz, seg_end_lsn);
+	valid_end_lsn = seg_start_lsn;
+
+	xlogreader = XLogReaderAllocate(walsegsz, NULL,
+									XL_ROUTINE(.page_read = ArchiveDecryptPageRead),
+									&private);
+	if (xlogreader == NULL)
+		pg_fatal("out of memory while allocating a WAL reading processor");
+
+	/*
+	 * Advance past any continuation record from the previous segment before
+	 * reading complete records in this segment.
+	 */
+	tmpRecPtr = seg_start_lsn;
+	while (tmpRecPtr < seg_end_lsn)
+	{
+		PGAlignedXLogBlock pageBuf;
+		XLogPageHeader header;
+		uint32		pageHeaderSize;
+		uint32		pageSpace;
+
+		if (ArchiveDecryptPageRead(xlogreader, tmpRecPtr, XLOG_BLCKSZ,
+								   tmpRecPtr, pageBuf.data) < 0)
+			goto done;
+
+		if (!XLogReaderValidatePageHeader(xlogreader, tmpRecPtr, pageBuf.data))
+			goto done;
+
+		header = (XLogPageHeader) pageBuf.data;
+		pageHeaderSize = XLogPageHeaderSize(header);
+		pageSpace = XLOG_BLCKSZ - pageHeaderSize;
+
+		if (header->xlp_info & XLP_FIRST_IS_CONTRECORD)
+		{
+			if (header->xlp_rem_len >= pageSpace ||
+				MAXALIGN(header->xlp_rem_len) >= pageSpace)
+			{
+				tmpRecPtr += XLOG_BLCKSZ;
+				valid_end_lsn = tmpRecPtr;
+			}
+			else
+			{
+				tmpRecPtr += pageHeaderSize + MAXALIGN(header->xlp_rem_len);
+				valid_end_lsn = tmpRecPtr;
+				break;
+			}
+		}
+		else
+		{
+			tmpRecPtr += pageHeaderSize;
+			if (tmpRecPtr > valid_end_lsn)
+				valid_end_lsn = tmpRecPtr;
+			break;
+		}
+	}
+
+	if (tmpRecPtr < seg_end_lsn)
+	{
+		XLogReaderResetError(xlogreader);
+		XLogBeginRead(xlogreader, tmpRecPtr);
+
+		for (;;)
+		{
+			char	   *errormsg;
+			XLogRecord *record;
+
+			record = XLogReadRecord(xlogreader, &errormsg);
+			if (record == NULL)
+			{
+				/*
+				 * If a valid record started in a complete segment and
+				 * continues into the next segment, ArchiveDecryptPageRead()
+				 * stops at seg_end_lsn and XLogReader sets missingContrecPtr
+				 * to seg_end_lsn.  All bytes up to the end of this segment
+				 * belong to that spanning record.
+				 */
+				if (!is_partial &&
+					!XLogRecPtrIsInvalid(xlogreader->abortedRecPtr) &&
+					xlogreader->missingContrecPtr >= seg_end_lsn)
+					valid_end_lsn = seg_end_lsn;
+				break;
+			}
+
+			if (record->xl_rmid == RM_XLOG_ID &&
+				(record->xl_info & ~XLR_INFO_MASK) == XLOG_SWITCH)
+			{
+				/*
+				 * XLogReader sets EndRecPtr of an XLOG_SWITCH record to the
+				 * end of the segment, while on disk the record ends right
+				 * after its XLogRecord header and the remainder of the
+				 * segment is zero padding.
+				 */
+				XLogRecPtr	switch_end = xlogreader->ReadRecPtr + SizeOfXLogRecord;
+
+				if (xlogreader->ReadRecPtr / XLOG_BLCKSZ !=
+					(switch_end - 1) / XLOG_BLCKSZ)
+					switch_end += SizeOfXLogShortPHD;
+
+				valid_end_lsn = Min(MAXALIGN64(switch_end), seg_end_lsn);
+				break;
+			}
+
+			valid_end_lsn = Min(xlogreader->EndRecPtr, seg_end_lsn);
+			if (valid_end_lsn >= seg_end_lsn)
+				break;
+		}
+	}
+
+done:
+	XLogReaderFree(xlogreader);
+	return (off_t) (valid_end_lsn - seg_start_lsn);
 }
 
 static void
@@ -27,6 +215,8 @@ write_decrypted_segment(const char *segpath, const char *segname, const char *tm
 	int			segfd;
 	int			tmpfd;
 	off_t		fsize;
+	off_t		valid_end;
+	int			walsegsz = 0;
 	int			r;
 	int			w;
 	TimeLineID	tli;
@@ -57,7 +247,8 @@ write_decrypted_segment(const char *segpath, const char *segname, const char *tm
 	if (r == XLOG_BLCKSZ)
 	{
 		XLogLongPageHeader longhdr = (XLogLongPageHeader) buf.data;
-		int			walsegsz = longhdr->xlp_seg_size;
+
+		walsegsz = longhdr->xlp_seg_size;
 
 		if (walsegsz != fsize)
 			pg_fatal("mismatch of segment size in WAL file \"%s\" (header: %d bytes, file size: %lld bytes)",
@@ -80,24 +271,19 @@ write_decrypted_segment(const char *segpath, const char *segname, const char *tm
 		pg_fatal("could not read file \"%s\": read %d of %d",
 				 segpath, r, XLOG_BLCKSZ);
 
-	pos += r;
+	valid_end = find_segment_valid_end(segfd, segpath, segname, tli, segno, walsegsz);
 
-	w = write(tmpfd, buf.data, XLOG_BLCKSZ);
-
-	if (w < 0)
-		pg_fatal("could not write file \"%s\": %m", tmppath);
-	else if (w != r)
-		pg_fatal("could not write file \"%s\": wrote %d of %d",
-				 tmppath, w, r);
-
-	while (1)
+	while (pos < valid_end)
 	{
-		r = xlog_smgr->seg_read(segfd, buf.data, XLOG_BLCKSZ, pos, tli, segno, fsize);
+		size_t		to_read = Min((off_t) XLOG_BLCKSZ, valid_end - pos);
 
-		if (r == 0)
-			break;
-		else if (r < 0)
+		r = xlog_smgr->seg_read(segfd, buf.data, to_read, pos, tli, segno, fsize);
+
+		if (r < 0)
 			pg_fatal("could not read file \"%s\": %m", segpath);
+		else if ((size_t) r != to_read)
+			pg_fatal("could not read file \"%s\": read %d of %zu",
+					 segpath, r, to_read);
 
 		pos += r;
 
@@ -108,6 +294,26 @@ write_decrypted_segment(const char *segpath, const char *segname, const char *tm
 		else if (w != r)
 			pg_fatal("could not write file \"%s\": wrote %d of %d",
 					 tmppath, w, r);
+	}
+
+	if (pos < fsize)
+	{
+		memset(buf.data, 0, XLOG_BLCKSZ);
+
+		while (pos < fsize)
+		{
+			size_t		to_zero = Min((off_t) XLOG_BLCKSZ, fsize - pos);
+
+			w = write(tmpfd, buf.data, to_zero);
+
+			if (w < 0)
+				pg_fatal("could not write file \"%s\": %m", tmppath);
+			else if ((size_t) w != to_zero)
+				pg_fatal("could not write file \"%s\": wrote %d of %zu",
+						 tmppath, w, to_zero);
+
+			pos += w;
+		}
 	}
 
 	close(tmpfd);
