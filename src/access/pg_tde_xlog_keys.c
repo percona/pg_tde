@@ -175,14 +175,14 @@ pg_tde_create_wal_range(WalEncryptionRange *range, WalEncryptionRangeType type, 
 				errhint("Use pg_tde_set_server_key_using_global_key_provider() to configure one."));
 	}
 
-	/* TODO: no need in generating key if WAL_ENCRYPTION_RANGE_UNENCRYPTED */
 	range->type = type;
 	range->start.lsn = InvalidXLogRecPtr;
 	range->start.tli = 0;
 	range->end.lsn = MaxXLogRecPtr;
 	range->end.tli = MaxTimeLineID;
 
-	pg_tde_generate_internal_key(&range->key, key_len);
+	if (type == WAL_ENCRYPTION_RANGE_ENCRYPTED)
+		pg_tde_generate_internal_key(&range->key, key_len);
 
 	pg_tde_write_wal_key_file_entry(range, principal_key);
 
@@ -595,17 +595,23 @@ pg_tde_wal_range_from_entry(WalEncryptionRange *range, const TDEPrincipalKey *pr
 	range->start = entry->range_start;
 	range->end.tli = MaxTimeLineID;
 	range->end.lsn = MaxXLogRecPtr;
-	range->key.key_len = pg_tde_cipher_key_length(entry->cipher);
 
-	memcpy(range->key.base_iv, entry->key_base_iv, INTERNAL_KEY_IV_LEN);
-	if (!AesGcmDecrypt(principal_key->keyData, principal_key->keyLength,
-					   entry->entry_iv, MAP_ENTRY_IV_SIZE,
-					   (unsigned char *) entry, offsetof(WalKeyFileEntry, range_start),
-					   entry->encrypted_key_data, range->key.key_len,
-					   range->key.key,
-					   entry->aead_tag, MAP_ENTRY_AEAD_TAG_SIZE))
-		ereport(ERROR,
-				errmsg("Failed to decrypt key, incorrect principal key or corrupted key file"));
+	if (entry->range_type == WAL_ENCRYPTION_RANGE_UNENCRYPTED)
+		memset(&range->key, 0, sizeof(range->key));
+	else
+	{
+		range->key.key_len = pg_tde_cipher_key_length(entry->cipher);
+
+		memcpy(range->key.base_iv, entry->key_base_iv, INTERNAL_KEY_IV_LEN);
+		if (!AesGcmDecrypt(principal_key->keyData, principal_key->keyLength,
+						   entry->entry_iv, MAP_ENTRY_IV_SIZE,
+						   (unsigned char *) entry, offsetof(WalKeyFileEntry, range_start),
+						   entry->encrypted_key_data, range->key.key_len,
+						   range->key.key,
+						   entry->aead_tag, MAP_ENTRY_AEAD_TAG_SIZE))
+			ereport(ERROR,
+					errmsg("Failed to decrypt key, incorrect principal key or corrupted key file"));
+	}
 }
 
 static void
@@ -642,10 +648,13 @@ pg_tde_initialize_wal_key_file_entry(WalKeyFileEntry *entry,
 	Assert(range->type == WAL_ENCRYPTION_RANGE_ENCRYPTED || range->type == WAL_ENCRYPTION_RANGE_UNENCRYPTED);
 
 	memset(entry, 0, sizeof(WalKeyFileEntry));
-
-	entry->cipher = pg_tde_key_length_to_cipher(range->key.key_len);
 	entry->range_type = range->type;
 	entry->range_start = range->start;
+
+	if (range->type == WAL_ENCRYPTION_RANGE_UNENCRYPTED)
+		return;
+
+	entry->cipher = pg_tde_key_length_to_cipher(range->key.key_len);
 	memcpy(entry->key_base_iv, range->key.base_iv, INTERNAL_KEY_IV_LEN);
 
 	if (!RAND_bytes(entry->entry_iv, MAP_ENTRY_IV_SIZE))
@@ -927,17 +936,23 @@ wal_range_from_entry_v1(WalKeyFileEntryV1 *entry, const TDEPrincipalKey *princip
 	range->start = entry->range_start;
 	range->end.tli = MaxTimeLineID;
 	range->end.lsn = MaxXLogRecPtr;
-	range->key.key_len = sizeof(entry->encrypted_key_data);
 
-	memcpy(range->key.base_iv, entry->key_base_iv, sizeof(entry->key_base_iv));
-	if (!AesGcmDecrypt(principal_key->keyData, principal_key->keyLength,
-					   entry->entry_iv, sizeof(entry->entry_iv),
-					   (unsigned char *) entry, offsetof(WalKeyFileEntryV1, encrypted_key_data),
-					   entry->encrypted_key_data, range->key.key_len,
-					   range->key.key,
-					   entry->aead_tag, sizeof(entry->aead_tag)))
-		ereport(ERROR,
-				errmsg("failed to decrypt key, incorrect principal key or corrupted key file %u", principal_key->keyLength));
+	if (entry->range_type == WAL_ENCRYPTION_RANGE_UNENCRYPTED)
+		memset(&range->key, 0, sizeof(range->key));
+	else
+	{
+		range->key.key_len = sizeof(entry->encrypted_key_data);
+
+		memcpy(range->key.base_iv, entry->key_base_iv, sizeof(entry->key_base_iv));
+		if (!AesGcmDecrypt(principal_key->keyData, principal_key->keyLength,
+						   entry->entry_iv, sizeof(entry->entry_iv),
+						   (unsigned char *) entry, offsetof(WalKeyFileEntryV1, encrypted_key_data),
+						   entry->encrypted_key_data, range->key.key_len,
+						   range->key.key,
+						   entry->aead_tag, sizeof(entry->aead_tag)))
+			ereport(ERROR,
+					errmsg("failed to decrypt key, incorrect principal key or corrupted key file %u", principal_key->keyLength));
+	}
 }
 
 static bool
