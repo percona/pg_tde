@@ -324,7 +324,7 @@ set_principal_key_with_keyring(const char *key_name,
 	LWLockRelease(lock_files);
 
 	pfree(key);
-	pfree(new_keyring);
+	free_keyring(new_keyring);
 	pfree(new_principal_key);
 }
 
@@ -386,7 +386,7 @@ xl_tde_perform_rotate_key(XLogPrincipalKeyRotate *xlrec)
 	LWLockRelease(tde_lwlock_enc_keys());
 
 	pfree(key);
-	pfree(new_keyring);
+	free_keyring(new_keyring);
 	pfree(new_principal_key);
 }
 
