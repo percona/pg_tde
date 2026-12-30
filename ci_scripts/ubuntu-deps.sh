@@ -3,7 +3,7 @@
 set -e
 
 sudo apt-get update
-sudo apt-get install patch
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y patch
 
 if [ "$1" = format ]; then
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y software-properties-common
