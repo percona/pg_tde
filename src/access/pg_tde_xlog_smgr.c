@@ -228,9 +228,6 @@ TDEXLogSmgrInit()
 /*
  * Creates a new WAL range; all following WAL writes, until the new range, will
  * obey the rules of this range. See. comments to `WalEncryptionRange`.
- *
- * TODO: We don't need `key_len` when range is unencrypted. And don't have to
- * generate a key in that case (which we do now).
  */
 void
 TDEXLogSmgrInitWrite(bool encrypt_xlog, int key_len)
