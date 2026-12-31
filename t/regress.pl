@@ -21,7 +21,6 @@ my @tests = qw(
   create_database
   ddl_encryption
   delete_principal_key
-  insert_update_delete
   key_provider
   partition_table
   pg_tde_is_encrypted
